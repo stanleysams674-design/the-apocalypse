@@ -63,29 +63,29 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   }, []);
 
   return (
-    <div className="fixed inset-0 z-20 flex flex-col justify-between p-5 sm:p-10 pointer-events-none">
+    <div className="fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-6 lg:p-8 pointer-events-none select-none">
       {/* Subtle dark left vignette gradient so white typography is crisp while the right 3D Night Shelter remains 100% clear */}
-      <div className="fixed inset-0 bg-gradient-to-r from-[#070a0f]/92 via-[#090d14]/45 to-transparent pointer-events-none" />
+      <div className="fixed inset-0 bg-gradient-to-r from-[#070a0f]/94 via-[#090d14]/50 to-transparent pointer-events-none" />
 
       {/* Top Branding Bar: Official App Icon + Title + Stanley Sams Credit */}
-      <div className="relative z-10 flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3.5 sm:gap-4 pointer-events-auto">
+      <div className="relative z-10 flex items-start justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 sm:gap-4 pointer-events-auto">
           <img
             src="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png"
             alt="THE APOCALYPSE Official App Icon"
-            className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl object-cover border-2 border-amber-500/60 shadow-[0_0_28px_rgba(245,158,11,0.28)] shrink-0"
+            className="w-11 h-11 sm:w-16 sm:h-16 lg:w-20 lg:h-20 rounded-xl object-cover border-2 border-amber-500/60 shadow-[0_0_24px_rgba(245,158,11,0.28)] shrink-0"
           />
           <div>
-            <div className="flex items-center gap-2 mb-0.5">
-              <span className="h-[2px] w-7 bg-red-600" />
-              <span className="text-[10px] sm:text-[11px] font-bold tracking-[0.26em] uppercase text-amber-400">
+            <div className="flex items-center gap-1.5 sm:gap-2 mb-0.5">
+              <span className="h-[2px] w-5 sm:w-7 bg-red-600" />
+              <span className="text-[9px] sm:text-[11px] font-bold tracking-[0.22em] uppercase text-amber-400">
                 Outpost Haven — Night Watch
               </span>
             </div>
-            <h1 className="font-display text-4xl sm:text-6xl font-bold tracking-wider text-white leading-none uppercase drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
+            <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-bold tracking-wider text-white leading-none uppercase drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
               THE APOCALYPSE
             </h1>
-            <p className="text-xs sm:text-sm font-medium text-amber-300/95 tracking-wide mt-1">
+            <p className="text-[10px] sm:text-xs font-medium text-amber-300/95 tracking-wide mt-0.5">
               Developed and Created by Stanley Sams
             </p>
           </div>
@@ -99,13 +99,13 @@ export const MainMenu: React.FC<MainMenuProps> = ({
                 gameAudio.unlock();
                 gameAudio.startMainMenuNightScore();
               }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-[#0B0E11] text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-[#0B0E11] text-[11px] sm:text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
             >
               <VolumeX className="w-3.5 h-3.5" />
               <span>Enable Sound</span>
             </button>
           ) : (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded border bg-[#0e141d]/90 border-amber-500/25 text-slate-200 text-xs font-semibold">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded border bg-[#0e141d]/90 border-amber-500/25 text-slate-200 text-[11px] sm:text-xs font-semibold">
               <Volume2 className="w-3.5 h-3.5 text-amber-400" />
               <span className="hidden sm:inline">Sound Always On</span>
             </div>
@@ -113,110 +113,111 @@ export const MainMenu: React.FC<MainMenuProps> = ({
         </div>
       </div>
 
-      {/* Left-Aligned 7-Button Navigation Column */}
-      <div className="relative z-10 w-full max-w-[310px] sm:max-w-[330px] space-y-2 pointer-events-auto my-auto py-3">
-        {/* 1. NEW GAME */}
-        <button
-          onClick={onNewGame}
-          className="w-full flex items-center justify-between px-4 py-3 bg-amber-600 hover:bg-amber-500 text-[#0B0E11] font-bold rounded-md transition-colors cursor-pointer shadow-lg"
-        >
-          <span className="flex items-center gap-3 text-sm sm:text-base tracking-wider uppercase font-display">
-            <Play className="w-4 h-4 fill-current" />
-            NEW GAME
-          </span>
-          <span className="text-[10px] font-bold uppercase tracking-wider opacity-80">
-            Start Fresh
-          </span>
-        </button>
+      {/* Navigation Grid: Adapts seamlessly to mobile landscape (2-col 4-row) and portrait (1-col 8-row) */}
+      <div className="relative z-10 w-full portrait:max-w-[320px] landscape:max-w-[530px] lg:portrait:max-w-[340px] pointer-events-auto my-auto py-1.5 max-h-[calc(100dvh-95px)] overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 landscape:grid-cols-2 gap-1.5 sm:gap-2">
+          {/* Row 1, Col 1: NEW GAME */}
+          <button
+            onClick={onNewGame}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-amber-600 hover:bg-amber-500 text-[#0B0E11] font-bold rounded-md transition-colors cursor-pointer shadow-lg"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm tracking-wider uppercase font-display truncate">
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              NEW GAME
+            </span>
+            <span className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wider opacity-85 shrink-0">
+              Start Fresh
+            </span>
+          </button>
 
-        {/* 2. CONTINUE */}
-        <button
-          onClick={onContinue}
-          disabled={!hasSave}
-          className={`w-full flex items-center justify-between px-4 py-2.5 rounded-md border transition-colors ${
-            hasSave
-              ? 'bg-[#10161f]/95 hover:bg-[#192331] border-amber-500/45 text-white cursor-pointer'
-              : 'bg-[#0d1117]/75 border-white/10 text-slate-500 cursor-not-allowed'
-          }`}
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <RotateCcw className="w-4 h-4 text-amber-400" />
-            CONTINUE
-          </span>
-          <span className="text-[10px] text-slate-400 truncate max-w-[125px]">
-            {hasSave ? savedCharacterName : 'No Save Yet'}
-          </span>
-        </button>
+          {/* Row 1, Col 2: CONTINUE */}
+          <button
+            onClick={onContinue}
+            disabled={!hasSave}
+            className={`w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 rounded-md border transition-colors ${
+              hasSave
+                ? 'bg-[#10161f]/95 hover:bg-[#192331] border-amber-500/45 text-white cursor-pointer'
+                : 'bg-[#0d1117]/75 border-white/10 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <RotateCcw className="w-4 h-4 text-amber-400 shrink-0" />
+              CONTINUE
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-slate-400 truncate max-w-[85px] sm:max-w-[110px]">
+              {hasSave ? savedCharacterName : 'No Save Yet'}
+            </span>
+          </button>
 
-        {/* 3. STORY MODE */}
-        <button
-          onClick={onStoryMode}
-          className="w-full flex items-center justify-between px-4 py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <BookOpen className="w-4 h-4 text-amber-400" />
-            STORY MODE
-          </span>
-          <span className="text-[10px] text-slate-400 truncate max-w-[125px]">
-            {hasSave ? savedMissionTitle : '11 Missions'}
-          </span>
-        </button>
+          {/* Row 2, Col 1: STORY MODE */}
+          <button
+            onClick={onStoryMode}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+              STORY MODE
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-slate-400 truncate max-w-[85px] sm:max-w-[110px]">
+              {hasSave ? savedMissionTitle : '11 Missions'}
+            </span>
+          </button>
 
-        {/* 4. MULTIPLAYER */}
-        <button
-          onClick={onMultiplayer}
-          className="w-full flex items-center justify-between px-4 py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <Users className="w-4 h-4 text-emerald-400" />
-            MULTIPLAYER
-          </span>
-          <span className="text-[10px] text-emerald-400 font-medium">Co-op & Voice</span>
-        </button>
+          {/* Row 2, Col 2: MULTIPLAYER */}
+          <button
+            onClick={onMultiplayer}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+              MULTIPLAYER
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-emerald-400 font-medium shrink-0">Co-op & Voice</span>
+          </button>
 
-        {/* 5. CHARACTER SELECTION */}
-        <button
-          onClick={onCharacterSelect}
-          className="w-full flex items-center justify-between px-4 py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <UserCheck className="w-4 h-4 text-sky-400" />
-            CHARACTER SELECTION
-          </span>
-          <span className="text-[10px] text-slate-400">11 Survivors</span>
-        </button>
+          {/* Row 3, Col 1: CHARACTER SELECTION */}
+          <button
+            onClick={onCharacterSelect}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <UserCheck className="w-4 h-4 text-sky-400 shrink-0" />
+              SURVIVORS
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-slate-400 shrink-0">11 Heroes</span>
+          </button>
 
+          {/* Row 3, Col 2: SETTINGS */}
+          <button
+            onClick={onOpenSettings}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <Settings className="w-4 h-4 text-slate-300 shrink-0" />
+              SETTINGS
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-slate-400 shrink-0">Controls · Audio</span>
+          </button>
 
-        {/* PWA Download / Install App */}
-        <PWAInstallButton />
+          {/* Row 4, Col 1: DOWNLOAD APP */}
+          <PWAInstallButton />
 
-        {/* 6. SETTINGS */}
-        <button
-          onClick={onOpenSettings}
-          className="w-full flex items-center justify-between px-4 py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <Settings className="w-4 h-4 text-slate-300" />
-            SETTINGS
-          </span>
-          <span className="text-[10px] text-slate-400">Audio · Graphics · Intro</span>
-        </button>
-
-        {/* 7. EXIT GAME */}
-        <button
-          onClick={onExit}
-          className="w-full flex items-center justify-between px-4 py-2.5 bg-[#12161c]/90 hover:bg-red-950/70 text-slate-300 hover:text-red-200 border border-white/10 hover:border-red-500/40 rounded-md transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-3 text-sm font-bold tracking-wider uppercase">
-            <LogOut className="w-4 h-4 text-red-400" />
-            EXIT GAME
-          </span>
-          <span className="text-[10px] text-slate-500">{t.exitGame}</span>
-        </button>
+          {/* Row 4, Col 2: EXIT GAME */}
+          <button
+            onClick={onExit}
+            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#12161c]/90 hover:bg-red-950/70 text-slate-300 hover:text-red-200 border border-white/10 hover:border-red-500/40 rounded-md transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
+              <LogOut className="w-4 h-4 text-red-400 shrink-0" />
+              EXIT GAME
+            </span>
+            <span className="text-[9px] sm:text-[10px] text-slate-500 shrink-0">{t.exitGame}</span>
+          </button>
+        </div>
       </div>
 
       {/* Bottom Minimal Atmospheric Footer */}
-      <div className="relative z-10 flex items-center justify-between text-[11px] text-slate-400">
+      <div className="relative z-10 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 shrink-0">
         <span>3D Open-World Survival · PC, Android & iOS</span>
         <span className="hidden sm:inline text-slate-500">
           Outpost Haven Perimeter Live

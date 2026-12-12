@@ -1111,7 +1111,7 @@ export const CharacterSelect: React.FC<CharacterSelectProps> = ({
 
         <button
           onClick={handleNextCharacter}
-          className="shrink-0 flex items-center gap-1 px-2.5 h-13 rounded-md bg-[#141c27] hover:bg-[#1e2a3a] border border-white/12 text-xs font-semibold text-slate-200 cursor-pointer"
+          className="shrink-0 flex items-center gap-1 px-2.5 h-10 rounded-md bg-[#141c27] hover:bg-[#1e2a3a] border border-white/12 text-xs font-semibold text-slate-200 cursor-pointer"
         >
           <span className="hidden md:inline">NEXT</span>
           <ChevronRight className="w-4 h-4" />

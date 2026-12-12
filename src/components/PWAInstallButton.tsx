@@ -6,7 +6,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
-export const PWAInstallButton: React.FC<{ variant?: 'menu' | 'hud' | 'banner' }> = () => {
+export const PWAInstallButton: React.FC<{ variant?: 'menu' | 'hud' | 'banner'; className?: string }> = ({ className }) => {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [platform, setPlatform] = useState<'ios' | 'android' | 'pc' | 'unknown'>('unknown');
@@ -71,16 +71,19 @@ export const PWAInstallButton: React.FC<{ variant?: 'menu' | 'hud' | 'banner' }>
     <>
       <button
         onClick={handleInstallClick}
-        className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-gradient-to-r from-amber-600/30 to-amber-500/10 hover:from-amber-600/40 hover:to-amber-500/25 border border-amber-500/40 text-white font-semibold text-sm shadow-xl cursor-pointer transition-all"
+        className={
+          className ||
+          "w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 rounded-md bg-gradient-to-r from-amber-600/30 to-amber-500/10 hover:from-amber-600/40 hover:to-amber-500/25 border border-amber-500/40 text-white font-bold text-xs sm:text-sm shadow-md cursor-pointer transition-all"
+        }
       >
-        <div className="flex items-center gap-2">
-          <Download className="w-4 h-4 text-amber-400 animate-bounce" />
-          <span>Download App (Apple / PC / Android)</span>
-        </div>
-        <div className="flex items-center gap-1 text-[10px] text-amber-300 font-mono">
-          <Apple className="w-3.5 h-3.5" />
-          <Laptop className="w-3.5 h-3.5" />
-          <Smartphone className="w-3.5 h-3.5" />
+        <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase text-amber-300 truncate">
+          <Download className="w-4 h-4 text-amber-400 shrink-0" />
+          DOWNLOAD
+        </span>
+        <div className="flex items-center gap-1 text-[9px] sm:text-[10px] text-amber-300 font-mono shrink-0">
+          <Apple className="w-3 h-3" />
+          <Laptop className="w-3 h-3" />
+          <Smartphone className="w-3 h-3" />
         </div>
       </button>
 
