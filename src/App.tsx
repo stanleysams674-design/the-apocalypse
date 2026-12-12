@@ -296,6 +296,25 @@ export default function App() {
   const [pendingChoiceMission, setPendingChoiceMission] = useState<MissionDef | null>(null);
   const [weaponWheelOpen, setWeaponWheelOpen] = useState(false);
   const [customizingMobileLayout, setCustomizingMobileLayout] = useState(false);
+  const [isPortrait, setIsPortrait] = useState(false);
+
+  useEffect(() => {
+    const checkOrientation = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth && window.innerWidth < 900);
+    };
+    checkOrientation();
+    window.addEventListener('resize', checkOrientation);
+    window.addEventListener('orientationchange', checkOrientation);
+    try {
+      if (window.screen.orientation && typeof (window.screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock === 'function') {
+        (window.screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape').catch(() => {});
+      }
+    } catch {}
+    return () => {
+      window.removeEventListener('resize', checkOrientation);
+      window.removeEventListener('orientationchange', checkOrientation);
+    };
+  }, []);
 
   // Live Engine HUD + Notifications
   const [hud, setHud] = useState<EngineHudSnapshot>(DEFAULT_HUD);
@@ -1065,6 +1084,39 @@ export default function App() {
     <div className="relative w-full h-full overflow-hidden bg-[#0B0E11]">
       {/* Isolated Stable WebGL 3D Viewport */}
       <div ref={canvasMountRef} className="fixed inset-0 w-full h-full z-0" />
+
+      {/* PORTRAIT ORIENTATION GUIDANCE OVERLAY */}
+      {isPortrait && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6 bg-[#090c10]/98 backdrop-blur-md text-center space-y-4 select-none">
+          <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 animate-pulse">
+            <svg className="w-8 h-8 rotate-90" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+            </svg>
+          </div>
+          <div className="space-y-1">
+            <h2 className="font-display font-bold text-xl text-white">Rotate Device to Landscape</h2>
+            <p className="text-xs text-slate-300 max-w-xs leading-relaxed">
+              THE APOCALYPSE is designed for widescreen landscape mode so all gameplay HUD buttons and controls are fully visible.
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              try {
+                if (!document.fullscreenElement) {
+                  document.documentElement.requestFullscreen().catch(() => {});
+                }
+                if (window.screen.orientation && typeof (window.screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock === 'function') {
+                  (window.screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape').catch(() => {});
+                }
+              } catch {}
+              setIsPortrait(false);
+            }}
+            className="px-6 py-3 bg-amber-600 hover:bg-amber-500 text-[#090c10] font-bold text-xs rounded-xl shadow-xl cursor-pointer transition-colors"
+          >
+            Enter Full Screen Landscape
+          </button>
+        </div>
+      )}
 
       {/* Toast Notification Banner */}
       {toast && (
