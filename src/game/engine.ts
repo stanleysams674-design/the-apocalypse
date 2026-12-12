@@ -4555,19 +4555,30 @@ export class ApocalypseEngine {
   // --- Per-Frame Simulation & Rendering ---
 
   private updateDayNightAndWeather(dt: number) {
-    // 1 game hour every ~14 real seconds
-    this.timeOfDay += dt * 0.072;
-    if (this.timeOfDay >= 24) {
-      this.timeOfDay -= 24;
-      this.dayCount++;
+    if (this.settings.timeOfDayMode && this.settings.timeOfDayMode !== 'dynamic') {
+      if (this.settings.timeOfDayMode === 'morning') this.timeOfDay = 8;
+      else if (this.settings.timeOfDayMode === 'noon') this.timeOfDay = 12;
+      else if (this.settings.timeOfDayMode === 'sunset') this.timeOfDay = 17.5;
+      else if (this.settings.timeOfDayMode === 'night') this.timeOfDay = 22;
+    } else {
+      // 1 game hour every ~14 real seconds
+      this.timeOfDay += dt * 0.072;
+      if (this.timeOfDay >= 24) {
+        this.timeOfDay -= 24;
+        this.dayCount++;
+      }
     }
 
     // Weather transitions
-    this.weatherTimer -= dt;
-    if (this.weatherTimer <= 0) {
-      const r = Math.random();
-      this.weather = r < 0.45 ? 'clear' : r < 0.72 ? 'fog' : 'rain';
-      this.weatherTimer = 55 + Math.random() * 55;
+    if (this.settings.weatherMode && this.settings.weatherMode !== 'dynamic') {
+      this.weather = this.settings.weatherMode === 'storm' ? 'rain' : this.settings.weatherMode;
+    } else {
+      this.weatherTimer -= dt;
+      if (this.weatherTimer <= 0) {
+        const r = Math.random();
+        this.weather = r < 0.45 ? 'clear' : r < 0.72 ? 'fog' : 'rain';
+        this.weatherTimer = 55 + Math.random() * 55;
+      }
     }
 
     const t = this.timeOfDay;

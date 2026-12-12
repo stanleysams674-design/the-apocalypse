@@ -173,6 +173,8 @@ function loadSettings(): GameSettings {
     voiceEnabled: true,
     pushToTalk: false,
     voiceChannel: 'proximity',
+    weatherMode: 'dynamic',
+    timeOfDayMode: 'dynamic',
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);

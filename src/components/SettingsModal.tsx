@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Car,
+  CloudRain,
   Film,
   Gamepad2,
   Keyboard,
+  Maximize,
   Mic,
   MonitorSmartphone,
   RotateCcw,
@@ -11,6 +13,7 @@ import {
   Sliders,
   Smartphone,
   Subtitles,
+  Sun,
   Upload,
   Volume2,
   X,
@@ -36,7 +39,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'controls' | 'keybinds' | 'mobile';
+type SettingsTab = 'general' | 'controls' | 'keybinds' | 'mobile' | 'world';
 
 const KEY_LABELS: { key: keyof KeyBindings; label: string }[] = [
   { key: 'forward', label: 'Move Forward / Accelerate' },
@@ -128,6 +131,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               { id: 'controls', label: 'Controls & Driving', icon: Car },
               { id: 'keybinds', label: 'PC Key Bindings', icon: Keyboard },
               { id: 'mobile', label: 'Mobile HUD', icon: Smartphone },
+              { id: 'world', label: 'World & Weather', icon: Sun },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -650,6 +654,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <RotateCcw className="w-3.5 h-3.5" /> Reset Layout Defaults
                   </button>
                 </div>
+              </div>
+            </>
+          )}
+
+          {/* TAB 5: WORLD & WEATHER */}
+          {tab === 'world' && (
+            <>
+              <div className="p-4 bg-[#141a22] border border-white/10 rounded-md space-y-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <Sun className="w-4 h-4 text-amber-400" />
+                  Daytime & Time of Day Override
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {(
+                    [
+                      { id: 'dynamic', label: 'Dynamic (Cycle)' },
+                      { id: 'morning', label: 'Morning (08:00)' },
+                      { id: 'noon', label: 'Noon (12:00)' },
+                      { id: 'sunset', label: 'Sunset (17:30)' },
+                      { id: 'night', label: 'Night (22:00)' },
+                    ] as const
+                  ).map((to) => (
+                    <button
+                      key={to.id}
+                      onClick={() => onUpdate({ ...settings, timeOfDayMode: to.id })}
+                      className={`px-3 py-2 rounded text-xs font-semibold cursor-pointer border ${
+                        (settings.timeOfDayMode || 'dynamic') === to.id
+                          ? 'bg-amber-600 text-[#0B0E11] border-amber-400 font-bold'
+                          : 'bg-[#1c242e] text-slate-300 border-white/10 hover:border-white/30'
+                      }`}
+                    >
+                      {to.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 bg-[#141a22] border border-white/10 rounded-md space-y-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                  <CloudRain className="w-4 h-4 text-amber-400" />
+                  Weather & Atmosphere Override
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'dynamic', label: 'Dynamic (Cycle)' },
+                      { id: 'clear', label: 'Clear Sky' },
+                      { id: 'fog', label: 'Heavy Fog' },
+                      { id: 'rain', label: 'Rain Showers' },
+                    ] as const
+                  ).map((wm) => (
+                    <button
+                      key={wm.id}
+                      onClick={() => onUpdate({ ...settings, weatherMode: wm.id })}
+                      className={`px-3 py-2 rounded text-xs font-semibold cursor-pointer border ${
+                        (settings.weatherMode || 'dynamic') === wm.id
+                          ? 'bg-amber-600 text-[#0B0E11] border-amber-400 font-bold'
+                          : 'bg-[#1c242e] text-slate-300 border-white/10 hover:border-white/30'
+                      }`}
+                    >
+                      {wm.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between p-4 bg-[#141a22] border border-white/10 rounded-md">
+                <div>
+                  <div className="text-white text-sm font-semibold">Full Screen Mode</div>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    Expand the game view to fill your entire screen for immersive play.
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    if (!document.fullscreenElement) {
+                      document.documentElement.requestFullscreen().catch(() => {});
+                    } else {
+                      document.exitFullscreen().catch(() => {});
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 bg-amber-600 hover:bg-amber-500 text-[#0B0E11] rounded text-xs font-bold cursor-pointer"
+                >
+                  <Maximize className="w-3.5 h-3.5" /> Toggle Full Screen
+                </button>
               </div>
             </>
           )}
