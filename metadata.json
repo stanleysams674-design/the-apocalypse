@@ -1,0 +1,6 @@
+{
+  "name": "THE APOCALYPSE",
+  "description": "A playable 3D open-world zombie survival game featuring 11 unique playable characters, an AI crew, drivable vehicles, shelter building, infection mechanics, an 11-mission story campaign, and real-time online multiplayer.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

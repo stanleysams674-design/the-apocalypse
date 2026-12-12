@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>THE APOCALYPSE — 3D Open-World Zombie Survival</title>
+    <link rel="icon" type="image/png" href="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
+    <link rel="apple-touch-icon" href="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
+    <meta
+      name="description"
+      content="A playable 3D open-world zombie survival game developed and created by Stanley Sams featuring 11 unique playable characters, an AI crew, drivable vehicles, shelter building, infection mechanics, and real-time multiplayer."
+    />
+    <meta property="og:title" content="THE APOCALYPSE — 3D Open-World Zombie Survival" />
+    <meta
+      property="og:description"
+      content="Survive the outbreak with eleven unique survivors, explore an overrun city, drive vehicles, fortify your shelter, find the cure, and team up in real-time multiplayer."
+    />
+    <meta property="og:image" content="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#0B0E11] text-[#E6E9ED] antialiased overflow-hidden select-none">
+    <div id="root"></div>
+    <script>
+      // Clear any stale service workers or caches from previous sessions
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(registrations) {
+          for (var reg of registrations) {
+            reg.unregister();
+          }
+        });
+      }
+      if ('caches' in window) {
+        caches.keys().then(function(names) {
+          for (var name of names) {
+            caches.delete(name);
+          }
+        });
+      }
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
