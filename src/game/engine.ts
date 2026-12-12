@@ -751,10 +751,16 @@ export class ApocalypseEngine {
     this.scene.background = new THREE.Color('#7f4c30');
     this.scene.fog = new THREE.FogExp2('#8c5334', 0.0072);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 1.06;
-    pmrem.dispose();
+    try {
+      if (!this.isSoftwareGl) {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        this.scene.environmentIntensity = 1.06;
+        pmrem.dispose();
+      }
+    } catch (e) {
+      console.warn('PMREM RoomEnvironment skipped/failed:', e);
+    }
 
     // 4. Camera (added to scene so 1P weapon viewmodel renders in camera space)
     this.camera = new THREE.PerspectiveCamera(
@@ -4603,10 +4609,10 @@ export class ApocalypseEngine {
     } else {
       _cSky.copy(SKY_NIGHT);
       _cSun.copy(SUN_NIGHT);
-      this.sunLight.intensity = 0.42;
-      this.hemiLight.intensity = 0.36;
-      this.hemiLight.color.set('#364d6d');
-      this.hemiLight.groundColor.set('#14161a');
+      this.sunLight.intensity = 0.65;
+      this.hemiLight.intensity = 0.62;
+      this.hemiLight.color.set('#4a6894');
+      this.hemiLight.groundColor.set('#242b35');
     }
 
     if (this.weather === 'rain') {
@@ -4636,7 +4642,7 @@ export class ApocalypseEngine {
       this.skyDome.position.set(this.playerX, 0, this.playerZ);
       const skyMat = this.skyDome.material as THREE.MeshBasicMaterial;
       if (isNight) {
-        skyMat.color.set('#1d283d');
+        skyMat.color.set('#2a3854');
       } else if (t >= 16.2 && t < 19.6) {
         skyMat.color.set('#ffffff');
       } else {
@@ -8069,12 +8075,12 @@ export class ApocalypseEngine {
       this.renderer.shadowMap.enabled = false;
       return;
     }
-    const mobileCap = this.isMobileDevice ? 1.5 : 2;
-    if (q === 'low') {
-      this.renderer.setPixelRatio(1);
-      this.renderer.shadowMap.enabled = false;
+    const mobileCap = this.isMobileDevice ? (q === 'high' ? 1.25 : 1.0) : 2;
+    if (q === 'low' || this.isMobileDevice) {
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileDevice ? 1.0 : 1.25));
+      this.renderer.shadowMap.enabled = !this.isMobileDevice && q !== 'low';
     } else if (q === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileDevice ? 1.25 : 1.5));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
       this.renderer.shadowMap.enabled = true;
     } else {
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobileCap));
