@@ -637,8 +637,8 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
-
-  const PORT = 3000;
+ 
+  const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`THE APOCALYPSE server listening on http://0.0.0.0:${PORT}`);
   });
