@@ -21,6 +21,7 @@ import {
   ITEMS,
   SHELTER_UPGRADES,
   STORY_MISSIONS,
+  SUPPLY_MISSIONS,
   WEAPON_COSMETICS,
 } from './game/data';
 import { ApocalypseEngine } from './game/engine';
@@ -106,6 +107,9 @@ function createInitialSave(characterId = 'swisha'): SavedGameState {
     shelterUpgrades: {},
     currentMissionIndex: 0,
     missionProgress: 0,
+    activeSupplyMissionId: 'supply_food_run',
+    supplyMissionProgress: 0,
+    completedSupplyMissions: {},
     storyChoices: {},
     kills: 0,
     dayCount: 1,
@@ -142,6 +146,7 @@ function loadSavedState(): SavedGameState | null {
           Array.isArray(parsed.unlockedWeaponCosmetics) && parsed.unlockedWeaponCosmetics.length > 0
             ? parsed.unlockedWeaponCosmetics
             : base.unlockedWeaponCosmetics,
+        completedSupplyMissions: parsed.completedSupplyMissions || {},
       };
     }
   } catch {
@@ -154,8 +159,19 @@ function loadSettings(): GameSettings {
   const isTouch =
     typeof window !== 'undefined' &&
     ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+  const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+  const deviceMem =
+    typeof navigator !== 'undefined'
+      ? (navigator as unknown as { deviceMemory?: number }).deviceMemory || 8
+      : 8;
+  const defaultGraphics: GameSettings['graphics'] =
+    isTouch && (cpuCores <= 4 || deviceMem <= 4)
+      ? 'low'
+      : isTouch || cpuCores <= 6
+        ? 'medium'
+        : 'high';
   const defaults: GameSettings = {
-    graphics: 'high',
+    graphics: defaultGraphics,
     sfxVolume: 0.7,
     musicVolume: 0.42,
     dialogueVolume: 0.92,
@@ -275,6 +291,9 @@ const DEFAULT_HUD: EngineHudSnapshot = {
   },
   nearbyBoss: null,
   hordeEscape: null,
+  biteBloodAlpha: 0,
+  playerTurned: false,
+  turnedTeammates: [],
 };
 
 export default function App() {
@@ -594,6 +613,44 @@ export default function App() {
             : `Looted: ${names.join(', ')}`
         );
         advanceMission('loot', 1, landmarkId);
+
+        // Track active Scavenging Supply Mission (Food, Medicine, Water, Fuel, Train Cargo, etc.)
+        const cur = gameStateRef.current;
+        if (cur.activeSupplyMissionId) {
+          const sm = SUPPLY_MISSIONS.find((m) => m.id === cur.activeSupplyMissionId);
+          if (sm) {
+            const matchedItems = itemIds.filter((id) => sm.targetItemIds.includes(id)).length;
+            const gain = matchedItems > 0 ? matchedItems : landmarkId === sm.targetLandmarkId ? 1 : 0;
+            if (gain > 0) {
+              const nextProg = (cur.supplyMissionProgress || 0) + gain;
+              if (nextProg >= sm.requiredCount) {
+                if (sm.bonusItemId && sm.bonusItemQty) {
+                  addItemToInventory(sm.bonusItemId, sm.bonusItemQty);
+                }
+                gameAudio.playMissionComplete();
+                setGameState((prev) => ({
+                  ...prev,
+                  money: prev.money + sm.rewardMoney,
+                  activeSupplyMissionId: null,
+                  supplyMissionProgress: 0,
+                  completedSupplyMissions: {
+                    ...(prev.completedSupplyMissions || {}),
+                    [sm.id]: ((prev.completedSupplyMissions || {})[sm.id] || 0) + 1,
+                  },
+                }));
+                const storyM = STORY_MISSIONS[cur.currentMissionIndex];
+                if (storyM) engine.setObjectiveLandmark(storyM.targetLandmarkId);
+                showToast(`Supply Run Complete: ${sm.title} (+$${sm.rewardMoney})!`);
+                showDialogue(sm.speakerId, `Great haul! That ${sm.title} will keep Outpost Haven stocked.`);
+              } else {
+                setGameState((prev) => ({
+                  ...prev,
+                  supplyMissionProgress: nextProg,
+                }));
+              }
+            }
+          }
+        }
       },
       onZombieKilled: (archetype, rewardMoney) => {
         const cur = gameStateRef.current;
@@ -635,9 +692,14 @@ export default function App() {
           showToast('Need St. Mercy Antidote Serum from the Hospital Research Lab!');
         }
       },
-      onPlayerDowned: () => {
-        showToast('You were rescued back to Outpost Haven by your crew.');
-        showDialogue('swisha', 'You took a hard hit—we pulled you back inside the shelter.');
+      onPlayerDowned: (reason) => {
+        if (reason === 'fall') {
+          showToast('Fatal fall from a building! Respawned at Outpost Haven base.');
+          showDialogue('swisha', 'That drop was lethal—watch the rooftops! Glad you are back at base.');
+        } else {
+          showToast('You were rescued back to Outpost Haven by your crew.');
+          showDialogue('swisha', 'You took a hard hit—we pulled you back inside the shelter.');
+        }
       },
       onLandmarkReached: (landmarkId, inVehicle) => {
         advanceMission('reach', 1, landmarkId);
@@ -718,6 +780,13 @@ export default function App() {
         setGameState((prev) => ({ ...prev, money: prev.money + rewardMoney }));
         gameAudio.playMissionComplete();
         showToast(`Escaped the Packed Zombie Horde! +$${rewardMoney} Survival Bonus`);
+      },
+      onLocalTurned: () => {
+        mpRef.current?.sendPlayerTurned();
+        showToast('YOU TURNED INTO A ZOMBIE! Your team must find & kill you so you can respawn!');
+      },
+      onDamageTurnedPlayer: (targetId, damage) => {
+        mpRef.current?.damageTurnedPlayer(targetId, damage);
       },
       onLocalTransformSync: (state) => {
         mpRef.current?.sendPlayerState({
@@ -836,6 +905,23 @@ export default function App() {
       onRevived: (byName) => {
         engineRef.current?.healPlayer(60);
         showToast(`${byName} assisted and restored +60 HP!`);
+      },
+      onPlayerTurned: (playerId, username) => {
+        if (playerId !== client.playerId) {
+          gameAudio.playTurnedTransformScream();
+          showToast(
+            `${username} TURNED INTO A ZOMBIE! Track them down and eliminate them so they can respawn!`
+          );
+        }
+      },
+      onTurnedKilled: (targetId, targetName, _killerId, killerName) => {
+        if (targetId === client.playerId) {
+          engineRef.current?.respawnFromTurned(killerName);
+          showToast(`${killerName} eliminated your turned body! Respawned cured at Outpost Haven.`);
+        } else {
+          gameAudio.playMissionComplete();
+          showToast(`${killerName} eliminated turned teammate ${targetName}! Respawning at base.`);
+        }
       },
       onVoiceStatusChange: (active, muted, err) => {
         setVoiceActive(active);
@@ -1050,6 +1136,29 @@ export default function App() {
     if (mission) showDialogue(mission.dialogueSpeakerId, choice.consequence);
   };
 
+  const handleSelectSupplyMission = (missionId: string | null) => {
+    if (!missionId) {
+      setGameState((prev) => ({
+        ...prev,
+        activeSupplyMissionId: null,
+        supplyMissionProgress: 0,
+      }));
+      const storyM = STORY_MISSIONS[gameState.currentMissionIndex];
+      if (storyM) engineRef.current?.setObjectiveLandmark(storyM.targetLandmarkId);
+      return;
+    }
+    const sm = SUPPLY_MISSIONS.find((m) => m.id === missionId);
+    if (!sm) return;
+    setGameState((prev) => ({
+      ...prev,
+      activeSupplyMissionId: sm.id,
+      supplyMissionProgress: 0,
+    }));
+    engineRef.current?.setObjectiveLandmark(sm.targetLandmarkId);
+    showDialogue(sm.speakerId, sm.briefing);
+    setActiveModal(null);
+  };
+
   const handleCycleWeapon = () => {
     const owned = gameState.ownedEquipment;
     if (owned.length <= 1) return;
@@ -1105,7 +1214,7 @@ export default function App() {
 
       {/* PORTRAIT ORIENTATION GUIDANCE OVERLAY */}
       {isPortrait && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6 bg-[#090c10]/98 backdrop-blur-md text-center space-y-4 select-none">
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center p-6 bg-[#090c10] text-center space-y-4 select-none">
           <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 animate-pulse">
             <svg className="w-8 h-8 rotate-90" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
@@ -1312,8 +1421,11 @@ export default function App() {
           }
           onSwitchWeapon={handleCycleWeapon}
           onOpenWeaponWheel={() => {
-            engineRef.current?.releasePointerLock();
-            setWeaponWheelOpen(true);
+            setWeaponWheelOpen((prev) => {
+              const next = !prev;
+              if (next) engineRef.current?.releasePointerLock();
+              return next;
+            });
           }}
           onCloseWeaponWheel={() => setWeaponWheelOpen(false)}
           onCrewCommand={(cmd) => {
@@ -1564,13 +1676,17 @@ export default function App() {
         />
       )}
 
-      {/* STORY MISSIONS & BRANCHING CHOICE MODAL */}
+      {/* STORY & SUPPLY SCAVENGING MISSIONS MODAL */}
       {(activeModal === 'missions' || pendingChoiceMission) && (
         <MissionModal
           currentMissionIndex={gameState.currentMissionIndex}
           missionProgress={gameState.missionProgress}
           storyChoices={gameState.storyChoices}
           pendingChoiceMission={pendingChoiceMission}
+          activeSupplyMissionId={gameState.activeSupplyMissionId || null}
+          supplyMissionProgress={gameState.supplyMissionProgress || 0}
+          completedSupplyMissions={gameState.completedSupplyMissions || {}}
+          onSelectSupplyMission={handleSelectSupplyMission}
           onSelectChoice={handleSelectStoryChoice}
           onClose={() => {
             setPendingChoiceMission(null);

@@ -64,6 +64,10 @@ export type ZombieArchetype =
   | 'boss';
 
 export type VehicleType =
+  | 'raptor'
+  | 'suv'
+  | 'muscle'
+  | 'police'
   | 'sedan'
   | 'pickup'
   | 'van'
@@ -147,6 +151,7 @@ export interface VehicleControlInput {
   reverse: number; // 0..1
   steer: number; // -1 (left) .. +1 (right)
   handbrake: boolean;
+  fireTurret?: boolean;
 }
 
 export type HairStyleId =
@@ -421,7 +426,8 @@ export interface LandmarkDef {
     | 'tunnel'
     | 'lab'
     | 'shelter'
-    | 'warehouse';
+    | 'warehouse'
+    | 'train_station';
   x: number;
   z: number;
   width: number;
@@ -430,6 +436,8 @@ export interface LandmarkDef {
   color: string;
   accentColor: string;
   enterable: boolean;
+  hasElevator?: boolean;
+  creepyInterior?: boolean;
   lootPool: string[];
 }
 
@@ -453,6 +461,21 @@ export interface MissionDef {
   introLine: string;
   completeLine: string;
   choices?: MissionChoice[];
+}
+
+export interface SupplyMissionDef {
+  id: string;
+  title: string;
+  category: 'food' | 'medicine' | 'water' | 'fuel' | 'materials' | 'cargo';
+  objective: string;
+  targetLandmarkId: string;
+  targetItemIds: string[];
+  requiredCount: number;
+  rewardMoney: number;
+  bonusItemId?: string;
+  bonusItemQty?: number;
+  speakerId: string;
+  briefing: string;
 }
 
 export interface CrewMemberStatus {
@@ -488,6 +511,7 @@ export interface VehicleHudState {
   seatIndex: number; // 0 = driver, 1+ = passenger
   maxSeats: number;
   occupants: MultiplayerVehicleOccupant[];
+  hasMountedGun?: boolean;
 }
 
 export type CompassDirection = 'north' | 'east' | 'south' | 'west';
@@ -536,7 +560,17 @@ export interface ShelterDefenceHudState {
 }
 
 export interface NearbyPrompt {
-  kind: 'loot' | 'airdrop' | 'vehicle' | 'shelter' | 'shelter_repair' | 'hospital_lab' | 'crew_cure' | 'door';
+  kind:
+    | 'loot'
+    | 'airdrop'
+    | 'vehicle'
+    | 'shelter'
+    | 'shelter_repair'
+    | 'hospital_lab'
+    | 'crew_cure'
+    | 'door'
+    | 'elevator'
+    | 'water_station';
   id: string;
   label: string;
   sublabel?: string;
@@ -545,7 +579,17 @@ export interface NearbyPrompt {
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'player' | 'crew' | 'zombie' | 'boss' | 'vehicle' | 'shelter' | 'objective' | 'airdrop' | 'remote';
+  kind:
+    | 'player'
+    | 'crew'
+    | 'zombie'
+    | 'boss'
+    | 'vehicle'
+    | 'shelter'
+    | 'objective'
+    | 'airdrop'
+    | 'remote'
+    | 'turned_player';
   label?: string;
 }
 
@@ -597,6 +641,15 @@ export interface EngineHudSnapshot {
     escapeGoalDist: number;
     inCarTogether: boolean;
   } | null;
+  biteBloodAlpha: number;
+  playerTurned: boolean;
+  turnedTeammates: {
+    id: string;
+    username: string;
+    hp: number;
+    maxHp: number;
+    distance: number;
+  }[];
 }
 
 export interface GameSettings {
@@ -634,6 +687,9 @@ export interface RemotePlayerState {
   hp: number;
   maxHp: number;
   infected: boolean;
+  turned?: boolean;
+  turnedHp?: number;
+  turnedMaxHp?: number;
   inVehicleId: string | null;
   seatIndex?: number;
   speaking: boolean;
@@ -711,4 +767,7 @@ export interface SavedGameState {
   vehicleUpgradeLevel: number;
   hordeWavesSurvived?: number;
   eventMemory?: string[];
+  activeSupplyMissionId?: string | null;
+  supplyMissionProgress?: number;
+  completedSupplyMissions?: Record<string, number>;
 }

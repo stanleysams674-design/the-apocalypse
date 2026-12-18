@@ -225,6 +225,11 @@ export async function listCustomVoiceRecordings(): Promise<Record<string, Custom
 }
 
 const ASSET_CACHE_VERSION = 'v3';
+let rateLimitedUntilMs = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 
 async function loadPermanentBundledVoice(
   characterId: string,
@@ -244,38 +249,42 @@ async function loadPermanentBundledVoice(
     return cachedDb.blob;
   }
 
-  // 3. Permanent bundled static game asset in /public/assets/voices/
-  const candidates = [
-    `/assets/voices/${characterId}_${lineKey}.mp3`,
-    `/assets/voices/${characterId}_${lineKey}.wav`,
-  ];
+  // Respect temporary proxy rate-limit backoff if triggered
+  if (Date.now() < rateLimitedUntilMs) {
+    return null;
+  }
 
-  for (const url of candidates) {
-    try {
-      const res = await fetch(url, { method: 'GET' });
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (res.ok && !ct.includes('text/html')) {
-        const blob = await res.blob();
-        if (blob.size > 1000) {
-          memoryAudioCache.set(key, blob);
-          await idbPut(STORE_ASSET_CACHE, { key: dbKey, blob });
-          return blob;
-        }
-      }
-    } catch {
-      // Try next candidate
+  // 3. Permanent bundled static game asset in /public/assets/voices/ (.mp3 only to avoid redundant 404 bursts)
+  const url = `/assets/voices/${characterId}_${lineKey}.mp3`;
+  try {
+    const res = await fetch(url, { method: 'GET' });
+    if (res.status === 429) {
+      rateLimitedUntilMs = Date.now() + 15000;
+      return null;
     }
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (res.ok && !ct.includes('text/html')) {
+      const blob = await res.blob();
+      if (blob.size > 1000) {
+        memoryAudioCache.set(key, blob);
+        await idbPut(STORE_ASSET_CACHE, { key: dbKey, blob });
+        return blob;
+      }
+    }
+  } catch {
+    // Offline or network unavailable — fall back cleanly
   }
 
   return null;
 }
 
-/** Preloads all 6 permanent bundled opening-movie MP3 voice assets in parallel into memory, offline cache & WebAudio */
+/** Gently preloads opening-movie MP3 voice assets sequentially to avoid request bursts on page load */
 export function preloadOpeningIntroVoices(
   onBlobReady?: (lineId: string, blob: Blob) => void
 ): void {
-  void Promise.all(
-    OPENING_INTRO_VOICE_LINES.map(async (line) => {
+  (async () => {
+    for (const line of OPENING_INTRO_VOICE_LINES) {
+      if (Date.now() < rateLimitedUntilMs) break;
       try {
         const resolved = await resolveCharacterVoiceAudio(line.characterId, line.lineKey);
         if (resolved.blob && onBlobReady) {
@@ -284,36 +293,33 @@ export function preloadOpeningIntroVoices(
       } catch {
         // Ignore individual asset preload errors
       }
-    })
-  );
+      await sleep(140);
+    }
+  })();
 }
 
-const GAMEPLAY_VOICE_KEYS: VoiceLineKey[] = ['intro', 'combat', 'shelter', 'night'];
+const PRIORITY_GAMEPLAY_VOICE_KEYS: VoiceLineKey[] = ['intro', 'combat'];
 
-/** Preloads in-game dialogue voice MP3 assets for instant zero-latency playback during gameplay */
+/** Preloads only the active survivor's core voice lines gently; all other lines load on demand & cache offline */
 export function preloadGameplayVoices(
   characterIds: string[],
   onBlobReady?: (cacheKey: string, blob: Blob) => void
 ): void {
-  const uniqueIds = Array.from(new Set(characterIds));
+  const activeCharId = characterIds[0];
+  if (!activeCharId) return;
   (async () => {
-    // Load prioritized characters in small parallel batches to keep network/CPU smooth
-    for (let i = 0; i < uniqueIds.length; i += 3) {
-      const batch = uniqueIds.slice(i, i + 3);
-      await Promise.all(
-        batch.flatMap((characterId) =>
-          GAMEPLAY_VOICE_KEYS.map(async (lineKey) => {
-            try {
-              const resolved = await resolveCharacterVoiceAudio(characterId, lineKey);
-              if (resolved.blob && onBlobReady) {
-                onBlobReady(`${characterId}:${lineKey}`, resolved.blob);
-              }
-            } catch {
-              // Ignore individual preload errors
-            }
-          })
-        )
-      );
+    await sleep(350);
+    for (const lineKey of PRIORITY_GAMEPLAY_VOICE_KEYS) {
+      if (Date.now() < rateLimitedUntilMs) break;
+      try {
+        const resolved = await resolveCharacterVoiceAudio(activeCharId, lineKey);
+        if (resolved.blob && onBlobReady) {
+          onBlobReady(`${activeCharId}:${lineKey}`, resolved.blob);
+        }
+      } catch {
+        // Ignore individual preload errors
+      }
+      await sleep(220);
     }
   })();
 }

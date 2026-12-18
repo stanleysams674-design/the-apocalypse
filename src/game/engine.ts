@@ -24,6 +24,7 @@ import {
   createRustedWreckCarModel,
   createSupplyAirdropModel,
   createSurviveBannerModel,
+  createTrainConsistModel,
   createVehicleModel,
   createVineClusterModel,
   createWelcomeSignModel,
@@ -36,7 +37,7 @@ import {
   VehicleRig,
 } from './models';
 import { OpeningIntroDirector } from './openingIntro';
-import { createProceduralTextures, ProceduralTextures } from './textures';
+import { createProceduralTextures, getOrCreateBuildingSignTexture, ProceduralTextures } from './textures';
 import {
   CameraMode,
   CharacterCustomization,
@@ -69,13 +70,50 @@ interface ColliderBox {
   maxX: number;
   minZ: number;
   maxZ: number;
+  minY?: number;
   maxY: number;
+  stamp?: number;
+}
+
+interface FloorPlatform {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  y: number;
+}
+
+interface ElevatorUnit {
+  id: string;
+  landmarkId: string;
+  buildingName: string;
+  x: number;
+  z: number;
+  floors: { label: string; y: number }[];
+  currentFloorIdx: number;
+  targetFloorIdx: number;
+  currentY: number;
+  moving: boolean;
+  passengerRiding: boolean;
+  doorOpen01: number;
+  cabGroup: THREE.Group;
+  doorLeft: THREE.Mesh;
+  doorRight: THREE.Mesh;
+}
+
+interface FlickeringFixture {
+  mat: THREE.MeshBasicMaterial;
+  baseColor: THREE.Color;
+  phase: number;
+  speed: number;
+  isRed: boolean;
 }
 
 interface LootNode {
   id: string;
   landmarkId: string;
   x: number;
+  y: number;
   z: number;
   itemIds: string[];
   collected: boolean;
@@ -87,6 +125,7 @@ interface ZombieEntity {
   archetype: ZombieArchetype;
   rig: ArticulatedHumanRig;
   x: number;
+  y: number;
   z: number;
   rotY: number;
   hp: number;
@@ -100,9 +139,10 @@ interface ZombieEntity {
   animPhase: number;
   rewardMoney: number;
   baseScale: number;
-  role: 'zone_wanderer' | 'street_horde' | 'shelter_raider';
+  role: 'zone_wanderer' | 'street_horde' | 'shelter_raider' | 'indoor_lurker';
   hordeGroupId: string | null;
   zoneId: string | null;
+  indoorLandmarkId?: string | null;
   homeX: number;
   homeZ: number;
   approachDir?: CompassDirection;
@@ -273,6 +313,10 @@ interface RemoteVisual {
   curRotY: number;
   inVehicleId: string | null;
   seatIndex: number;
+  turned: boolean;
+  turnedHp: number;
+  turnedMaxHp: number;
+  animPhase: number;
 }
 
 export interface EngineCallbacks {
@@ -283,7 +327,7 @@ export interface EngineCallbacks {
   onOpenShelter: () => void;
   onSynthesizeAntidote: () => void;
   onCureCrewMember: (crewId: string) => void;
-  onPlayerDowned: () => void;
+  onPlayerDowned: (reason?: 'combat' | 'fall') => void;
   onLandmarkReached: (landmarkId: string, inVehicle: boolean) => void;
   onSelectWeaponSlot?: (slotIndex: number) => void;
   onToggleWeaponWheel?: () => void;
@@ -307,6 +351,8 @@ export interface EngineCallbacks {
   }) => void;
   onPackedHordeTriggered?: (centerX: number, centerZ: number, count: number) => void;
   onHordeEscaped?: (rewardMoney: number) => void;
+  onLocalTurned?: () => void;
+  onDamageTurnedPlayer?: (targetId: string, damage: number) => void;
   onLocalTransformSync: (state: {
     x: number;
     y: number;
@@ -336,6 +382,13 @@ const SKY_DAWN = new THREE.Color('#7fa3bf');
 const SUN_DAY = new THREE.Color('#fff8e6');
 const SUN_SUNSET = new THREE.Color('#ffbd72');
 const SUN_NIGHT = new THREE.Color('#476591');
+
+const CHARACTER_BY_ID = new Map(CHARACTERS.map((c) => [c.id, c]));
+const EQUIPMENT_BY_ID = new Map(EQUIPMENT.map((e) => [e.id, e]));
+
+const GRID_MIN = -208;
+const GRID_CELL_SIZE = 16;
+const GRID_DIM = 26; // 26 * 16 = 416m covering [-208, +208]
 
 export class ApocalypseEngine {
   private container: HTMLElement;
@@ -367,10 +420,11 @@ export class ApocalypseEngine {
   private grassWindUniform = { value: 0 };
   private tabHidden = false;
   private lastFrameTimeMs = 0;
-  private avgFrameMs = 16.6;
+  private avgWorkMs = 8.0;
   private drsSampleFrames = 0;
-  private dynamicPixelScale = 1.0;
+  private thermalStepDownDone = false;
   private baseTargetPixelRatio = 1.0;
+  private renderFrameCounter = 0;
   private lightningTimer = 11;
   private lightningFlash = 0;
   private rainPoints: THREE.Points | null = null;
@@ -430,9 +484,23 @@ export class ApocalypseEngine {
   private draggingLook = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private aimSwayYaw = 0;
+  private aimSwayPitch = 0;
+  private canvasTouchId: number | null = null;
+  private buildingWindowMatrices: THREE.Matrix4[] = [];
+  private buildingSillMatrices: THREE.Matrix4[] = [];
 
   // World Data
   private colliders: ColliderBox[] = [];
+  private colliderGrid: ColliderBox[][] = Array.from({ length: GRID_DIM * GRID_DIM }, () => []);
+  private colliderQueryStamp = 0;
+  private shelterColliders: ColliderBox[] = [];
+  private floorPlatforms: FloorPlatform[] = [];
+  private elevators: ElevatorUnit[] = [];
+  private flickeringFixtures: FlickeringFixture[] = [];
+  private interiorCreepLight: THREE.PointLight | null = null;
+  private packAlertsMap = new Map<string, number>();
+  private rigsToAnimate: WeaponModelRig[] = [];
   private lootNodes: LootNode[] = [];
   private zombies: ZombieEntity[] = [];
   private deadZombiesList: ZombieEntity[] = [];
@@ -462,10 +530,13 @@ export class ApocalypseEngine {
     leftHand: THREE.Group;
     rightHand: THREE.Group;
   } | null = null;
-  private playerX = -56;
+  private playerX = -60;
   private playerY = 0;
-  private playerZ = 56;
+  private playerZ = 64;
   private playerVelY = 0;
+  private playerFallPeakY = 0;
+  private lastDownReason: 'combat' | 'fall' = 'combat';
+  private prevVehicleSpeed = 0;
   private playerRotY = Math.PI;
   private playerHp = 130;
   private playerMaxHp = 130;
@@ -475,6 +546,10 @@ export class ApocalypseEngine {
   private thirst = 96;
   private playerInfected = false;
   private playerInfectionTimer = 0;
+  private playerTurned = false;
+  private soloTurnedRespawnTimer = 0;
+  private biteBloodAlpha = 0;
+  private turnedGrowlTimer = 0;
   private kills = 0;
   private activeVehicle: VehicleEntity | null = null;
   private localSeatIndex = -1;
@@ -601,7 +676,10 @@ export class ApocalypseEngine {
     reverse: 0,
     steer: 0,
     handbrake: false,
+    fireTurret: false,
   };
+  private vehicleTurretCooldown = 0;
+  private vehicleTurretFlashTimer = 0;
   private gamepadMoveX = 0;
   private gamepadMoveY = 0;
   private gamepadSprint = false;
@@ -740,20 +818,25 @@ export class ApocalypseEngine {
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth < 900);
 
-    // 2. Renderer (thermal-friendly powerPreference & pixel-ratio cap)
+    // 2. Renderer (thermal-friendly powerPreference, paced shadows & pixel-ratio cap for cool laptops & phones)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && !this.isMobileDevice,
-      powerPreference: this.isMobileDevice ? 'default' : 'high-performance',
+      powerPreference: 'default',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     this.baseTargetPixelRatio = this.isSoftwareGl
       ? 1
-      : Math.min(window.devicePixelRatio || 1, this.isMobileDevice ? 1.15 : 1.5);
+      : Math.min(window.devicePixelRatio || 1, this.isMobileDevice ? 1.0 : 1.35);
     this.renderer.setPixelRatio(this.baseTargetPixelRatio);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobileDevice;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobileDevice && initialSettings.graphics !== 'low';
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.shadowMap.type =
+      initialSettings.graphics === 'high' && !this.isMobileDevice
+        ? THREE.PCFSoftShadowMap
+        : THREE.PCFShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
     container.innerHTML = '';
@@ -808,12 +891,13 @@ export class ApocalypseEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xfff8e6, 1.88);
     this.sunLight.position.set(60, 74, -85);
-    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobileDevice;
-    this.sunLight.shadow.mapSize.width = this.isMobileDevice ? 1024 : 1536;
-    this.sunLight.shadow.mapSize.height = this.isMobileDevice ? 1024 : 1536;
+    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobileDevice && initialSettings.graphics !== 'low';
+    const smSize = this.isMobileDevice ? 512 : initialSettings.graphics === 'high' ? 1024 : 768;
+    this.sunLight.shadow.mapSize.width = smSize;
+    this.sunLight.shadow.mapSize.height = smSize;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 210;
-    const d = 46;
+    this.sunLight.shadow.camera.far = 195;
+    const d = 34;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -910,8 +994,9 @@ export class ApocalypseEngine {
     this.adsLaserDot.visible = false;
     this.scene.add(this.adsLaserDot);
 
-    // 7. Build World
+    // 7. Build World & Spatial Hash Grid
     this.buildCityWorld();
+    this.rebuildColliderGrid();
     this.buildIconSignatureVisuals();
     this.buildShowcaseStage();
     this.scene.add(this.shelterGroup);
@@ -1092,9 +1177,61 @@ export class ApocalypseEngine {
     skyline.computeBoundingSphere();
     this.scene.add(skyline);
 
-    // Build all 19 named Landmarks with detailed architecture, interiors & loot containers
+    // Build all named Landmarks with detailed architecture, creepy interiors, elevators & loot containers
+    this.buildingWindowMatrices = [];
+    this.buildingSillMatrices = [];
+    this.floorPlatforms = [];
+    this.elevators = [];
+    this.flickeringFixtures = [];
+    if (!this.interiorCreepLight) {
+      this.interiorCreepLight = new THREE.PointLight('#7ee8c4', 0, 18, 1.8);
+      this.interiorCreepLight.castShadow = false;
+      this.scene.add(this.interiorCreepLight);
+    }
     for (const lm of LANDMARKS) {
       this.buildLandmark(lm);
+    }
+
+    // Batched 3D Architectural Windows across all city buildings (only 3 draw calls total for smooth FPS!)
+    if (this.buildingWindowMatrices.length > 0) {
+      const winCount = this.buildingWindowMatrices.length;
+      const winFrameGeo = new THREE.BoxGeometry(1.72, 1.88, 0.16);
+      const winFrameMat = new THREE.MeshStandardMaterial({
+        color: '#25303d',
+        roughness: 0.42,
+        metalness: 0.48,
+      });
+      const winFrames = new THREE.InstancedMesh(winFrameGeo, winFrameMat, winCount);
+
+      const winGlassGeo = new THREE.BoxGeometry(1.48, 1.62, 0.2);
+      const winGlassMat = new THREE.MeshStandardMaterial({
+        color: '#7ec4ea',
+        emissive: new THREE.Color('#1d4f73'),
+        emissiveIntensity: 0.28,
+        roughness: 0.14,
+        metalness: 0.58,
+      });
+      const winGlass = new THREE.InstancedMesh(winGlassGeo, winGlassMat, winCount);
+
+      const winSillGeo = new THREE.BoxGeometry(1.94, 0.18, 0.34);
+      const winSillMat = new THREE.MeshStandardMaterial({
+        color: '#cfd8e3',
+        roughness: 0.72,
+        metalness: 0.06,
+      });
+      const winSills = new THREE.InstancedMesh(winSillGeo, winSillMat, winCount);
+
+      for (let i = 0; i < winCount; i++) {
+        winFrames.setMatrixAt(i, this.buildingWindowMatrices[i]);
+        winGlass.setMatrixAt(i, this.buildingWindowMatrices[i]);
+        winSills.setMatrixAt(i, this.buildingSillMatrices[i]);
+      }
+      winFrames.computeBoundingSphere();
+      winGlass.computeBoundingSphere();
+      winSills.computeBoundingSphere();
+      this.scene.add(winFrames, winGlass, winSills);
+      this.buildingWindowMatrices = [];
+      this.buildingSillMatrices = [];
     }
 
     const dummy = new THREE.Object3D();
@@ -1147,6 +1284,16 @@ export class ApocalypseEngine {
         tint.setHSL(0.26 + (Math.random() - 0.5) * 0.06, 0.36 + Math.random() * 0.12, 0.54 + Math.random() * 0.16);
       }
       crowns.setColorAt(placed, tint);
+      // Solid tree trunk collider so players & vehicles obey physics
+      const trRad = 0.52 * s;
+      this.colliders.push({
+        minX: tx - trRad,
+        maxX: tx + trRad,
+        minZ: tz - trRad,
+        maxZ: tz + trRad,
+        minY: 0,
+        maxY: 6.5,
+      });
       placed++;
     }
     trunks.count = placed;
@@ -1200,6 +1347,15 @@ export class ApocalypseEngine {
       pineCrowns.setMatrixAt(pinePlaced, dummy.matrix);
       tint.setHSL(0.34 + (Math.random() - 0.5) * 0.04, 0.34, 0.48 + Math.random() * 0.14);
       pineCrowns.setColorAt(pinePlaced, tint);
+      const pRad = 0.48 * s;
+      this.colliders.push({
+        minX: px - pRad,
+        maxX: px + pRad,
+        minZ: pz - pRad,
+        maxZ: pz + pRad,
+        minY: 0,
+        maxY: 7.0,
+      });
       pinePlaced++;
     }
     pineTrunks.count = pinePlaced;
@@ -1273,6 +1429,15 @@ export class ApocalypseEngine {
       rocks.setMatrixAt(rockPlaced, dummy.matrix);
       tint.setHSL(0.14 + Math.random() * 0.08, 0.08, 0.72 + Math.random() * 0.18);
       rocks.setColorAt(rockPlaced, tint);
+      const rRad = 0.72 * s;
+      this.colliders.push({
+        minX: rx - rRad,
+        maxX: rx + rRad,
+        minZ: rz - rRad,
+        maxZ: rz + rRad,
+        minY: 0,
+        maxY: Math.max(0.95, s * 1.15),
+      });
       rockPlaced++;
     }
     rocks.count = rockPlaced;
@@ -1353,6 +1518,18 @@ export class ApocalypseEngine {
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       barriers.setMatrixAt(idx, dummy.matrix);
+      const cA = Math.abs(Math.cos(rot));
+      const sA = Math.abs(Math.sin(rot));
+      const halfX = 0.36 * cA + 1.22 * sA;
+      const halfZ = 0.36 * sA + 1.22 * cA;
+      this.colliders.push({
+        minX: bx - halfX,
+        maxX: bx + halfX,
+        minZ: bz - halfZ,
+        maxZ: bz + halfZ,
+        minY: 0,
+        maxY: 1.05,
+      });
     });
     barriers.computeBoundingSphere();
     this.scene.add(barriers);
@@ -1436,6 +1613,174 @@ export class ApocalypseEngine {
     poles.computeBoundingSphere();
     bulbs.computeBoundingSphere();
     this.scene.add(poles, bulbs);
+
+    // Build East-West Double-Track City Railway Corridor, Crossings & Detailed 3D Trains
+    this.buildRailwayCorridor();
+  }
+
+  private buildRailwayCorridor() {
+    const railGroup = new THREE.Group();
+    const ballastMat = new THREE.MeshStandardMaterial({
+      color: '#5c5852',
+      normalMap: this.textures.terrainNormal,
+      roughness: 0.95,
+      metalness: 0.02,
+    });
+    const steelRailMat = new THREE.MeshStandardMaterial({
+      color: '#94a3b8',
+      roughness: 0.34,
+      metalness: 0.82,
+    });
+    const tieMat = new THREE.MeshStandardMaterial({
+      color: '#3e2d20',
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+
+    // Gravel railway ballast bed running east-west south of 108 Ave (z = 135..147)
+    const ballast = new THREE.Mesh(new THREE.BoxGeometry(340, 0.14, 12.5), ballastMat);
+    ballast.position.set(0, 0.05, 141);
+    ballast.receiveShadow = true;
+    railGroup.add(ballast);
+
+    const trackZs = [138, 144];
+    // Continuous polished steel rails (4 bars total, super lightweight)
+    for (const tz of trackZs) {
+      for (const offset of [-0.74, 0.74]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(340, 0.14, 0.1), steelRailMat);
+        rail.position.set(0, 0.2, tz + offset);
+        railGroup.add(rail);
+      }
+    }
+
+    // Instanced creosote wooden sleeper ties across both tracks (1 single draw call!)
+    const tieStep = 1.45;
+    const tiesPerTrack = Math.floor(332 / tieStep);
+    const tieGeo = new THREE.BoxGeometry(0.24, 0.12, 2.35);
+    const ties = new THREE.InstancedMesh(tieGeo, tieMat, tiesPerTrack * trackZs.length);
+    const tDummy = new THREE.Object3D();
+    let tIdx = 0;
+    for (const tz of trackZs) {
+      for (let i = 0; i < tiesPerTrack; i++) {
+        tDummy.position.set(-166 + i * tieStep, 0.13, tz);
+        tDummy.updateMatrix();
+        ties.setMatrixAt(tIdx++, tDummy.matrix);
+      }
+    }
+    ties.count = tIdx;
+    ties.computeBoundingSphere();
+    railGroup.add(ties);
+
+    // Railway Grade Crossing Warning Posts at each North-South Avenue
+    const postMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.5, metalness: 0.35 });
+    const redGlowMat = new THREE.MeshStandardMaterial({
+      color: '#ef4444',
+      emissive: new THREE.Color('#dc2626'),
+      emissiveIntensity: 1.4,
+    });
+    for (const roadX of [-82, -24, 32, 82]) {
+      for (const [ox, oz] of [[-7.2, 134.2], [7.2, 147.8]]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 4.2, 8), postMat);
+        pole.position.set(roadX + ox, 2.1, oz);
+        const cross1 = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.22, 0.08), postMat);
+        cross1.position.set(roadX + ox, 3.45, oz);
+        cross1.rotation.z = 0.55;
+        const cross2 = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.22, 0.08), postMat);
+        cross2.position.set(roadX + ox, 3.45, oz);
+        cross2.rotation.z = -0.55;
+        const lampL = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.14, 8), redGlowMat);
+        lampL.rotation.x = Math.PI / 2;
+        lampL.position.set(roadX + ox - 0.36, 2.7, oz);
+        const lampR = lampL.clone();
+        lampR.position.x = roadX + ox + 0.36;
+        railGroup.add(pole, cross1, cross2, lampL, lampR);
+      }
+    }
+
+    // Spawn Detailed 3D Passenger Trains at Union Central Station, Westside Station & East Yard (clear of roads!)
+    const trainConfigs: { x: number; z: number; rotY: number; coaches: number; accent: string }[] = [
+      { x: 16, z: 138, rotY: 0, coaches: 1, accent: '#d97706' }, // Union Central Express (X: -7.2..24.1)
+      { x: -114, z: 144, rotY: Math.PI, coaches: 1, accent: '#2563eb' }, // Westside Metro Commuter (X: -122.1..-90.8)
+      { x: 68, z: 144, rotY: 0, coaches: 1, accent: '#16a34a' }, // Eastbound Relief Train (X: 44.8..76.1)
+    ];
+    for (const tc of trainConfigs) {
+      const consist = createTrainConsistModel(tc.coaches, tc.accent);
+      consist.position.set(tc.x, 0.22, tc.z);
+      consist.rotation.y = tc.rotY;
+      railGroup.add(consist);
+
+      const tailExtent = 7.6 + tc.coaches * 16.05;
+      const noseExtent = 8.1;
+      const minX = tc.rotY === 0 ? tc.x - tailExtent : tc.x - noseExtent;
+      const maxX = tc.rotY === 0 ? tc.x + noseExtent : tc.x + tailExtent;
+      this.colliders.push({
+        minX,
+        maxX,
+        minZ: tc.z - 1.65,
+        maxZ: tc.z + 1.65,
+        minY: 0,
+        maxY: 4.35,
+      });
+    }
+
+    this.scene.add(railGroup);
+  }
+
+  private registerBuildingWindows(lm: (typeof LANDMARKS)[number], skipFrontDoorW: number) {
+    const winDummy = new THREE.Object3D();
+    const sillDummy = new THREE.Object3D();
+    const floorStep = 3.5;
+    const minY = 2.6;
+    const maxY = lm.height - 1.65;
+    if (maxY < minY) return;
+
+    const pushWindow = (wx: number, wy: number, wz: number, rotY: number) => {
+      winDummy.position.set(wx, wy, wz);
+      winDummy.rotation.set(0, rotY, 0);
+      winDummy.scale.set(1, 1, 1);
+      winDummy.updateMatrix();
+      this.buildingWindowMatrices.push(winDummy.matrix.clone());
+
+      sillDummy.position.set(wx, wy - 0.96, wz);
+      sillDummy.rotation.set(0, rotY, 0);
+      sillDummy.scale.set(1, 1, 1);
+      sillDummy.updateMatrix();
+      this.buildingSillMatrices.push(sillDummy.matrix.clone());
+    };
+
+    const maxFloors = this.isMobileDevice ? 4 : 6;
+    let floorCount = 0;
+    for (let y = minY; y <= maxY && floorCount < maxFloors; y += floorStep, floorCount++) {
+      // Front (+Z) & Back (-Z) walls
+      const xSpan = lm.width - 3.6;
+      if (xSpan >= 1.2) {
+        const colsX = Math.max(1, Math.min(5, Math.floor(xSpan / 3.4) + 1));
+        for (let c = 0; c < colsX; c++) {
+          const frac = colsX === 1 ? 0 : c / (colsX - 1) - 0.5;
+          const lx = frac * xSpan;
+          // Front wall (+Z): skip ground-floor entrance doorway & signboard zone
+          const blockedFront =
+            skipFrontDoorW > 0 && y < 4.9 && Math.abs(lx) < skipFrontDoorW / 2 + 1.35;
+          if (!blockedFront) {
+            pushWindow(lm.x + lx, y, lm.z + lm.depth / 2 + 0.04, 0);
+          }
+          // Back wall (-Z)
+          pushWindow(lm.x + lx, y, lm.z - lm.depth / 2 - 0.04, Math.PI);
+        }
+      }
+
+      // Left (-X) & Right (+X) walls
+      const zSpan = lm.depth - 3.6;
+      if (zSpan >= 1.2) {
+        const colsZ = Math.max(1, Math.min(5, Math.floor(zSpan / 3.6) + 1));
+        for (let c = 0; c < colsZ; c++) {
+          const frac = colsZ === 1 ? 0 : c / (colsZ - 1) - 0.5;
+          const lz = frac * zSpan;
+          pushWindow(lm.x - lm.width / 2 - 0.04, y, lm.z + lz, -Math.PI / 2);
+          pushWindow(lm.x + lm.width / 2 + 0.04, y, lm.z + lz, Math.PI / 2);
+        }
+      }
+    }
   }
 
   private buildLandmark(lm: (typeof LANDMARKS)[number]) {
@@ -1459,60 +1804,323 @@ export class ApocalypseEngine {
       facadeRoughness = null;
     }
 
+    // Brighten facade tint toward clean sunlit daylight tones so architectural detail reads crisply
+    const crispWallColor = new THREE.Color(lm.color).lerp(new THREE.Color('#f4f7fb'), 0.42);
     const wallMat = new THREE.MeshStandardMaterial({
-      color: lm.color,
+      color: crispWallColor,
       map: facadeTex,
       normalMap: facadeNormal,
-      normalScale: new THREE.Vector2(1.0, 1.0),
+      normalScale: new THREE.Vector2(1.05, 1.05),
       roughnessMap: facadeRoughness,
-      roughness: 0.84,
-      metalness: lm.kind === 'warehouse' || lm.kind === 'lab' ? 0.38 : 0.08,
+      roughness: 0.72,
+      metalness: lm.kind === 'warehouse' || lm.kind === 'lab' ? 0.32 : 0.08,
     });
     const trimMat = new THREE.MeshStandardMaterial({
       color: lm.accentColor,
       normalMap: this.textures.terrainNormal,
-      roughness: 0.52,
+      roughness: 0.46,
       metalness: 0.28,
     });
     const concreteMat = new THREE.MeshStandardMaterial({
-      color: '#343940',
+      color: '#8f9aa7',
       normalMap: this.textures.terrainNormal,
-      roughness: 0.88,
+      roughness: 0.8,
       metalness: 0.06,
     });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: '#2b3542',
+      roughness: 0.44,
+      metalness: 0.55,
+    });
+    const glassTransomMat = new THREE.MeshStandardMaterial({
+      color: '#8fd0f2',
+      emissive: new THREE.Color('#235d85'),
+      emissiveIntensity: 0.3,
+      roughness: 0.14,
+      metalness: 0.55,
+    });
     const floorMat = new THREE.MeshStandardMaterial({
-      color: '#2a2f35',
+      color: '#6b7582',
       normalMap: this.textures.terrainNormal,
-      roughness: 0.88,
+      roughness: 0.82,
     });
 
     if (lm.kind === 'shelter') {
-      // Open survivor compound courtyard with central safe cabin & workbench
+      // === OUTPOST HAVEN FORTIFIED SURVIVAL SHELTER (Walkable 4-Room Bunkhouse + Water Tower + Mission Carport) ===
       const pad = new THREE.Mesh(
-        new THREE.BoxGeometry(lm.width, 0.14, lm.depth),
+        new THREE.BoxGeometry(lm.width + 2, 0.16, lm.depth + 2),
         floorMat
       );
-      pad.position.y = 0.07;
+      pad.position.y = 0.08;
       pad.receiveShadow = true;
       group.add(pad);
 
-      // Core starter shelter cabin on north side of compound
-      const cabin = new THREE.Mesh(new THREE.BoxGeometry(10, 4.2, 7), wallMat);
-      cabin.position.set(0, 2.1, -6.2);
-      cabin.castShadow = true;
-      cabin.receiveShadow = true;
-      group.add(cabin);
+      // 1. WALKABLE 4-ROOM SURVIVAL SHELTER HOUSE (North side of compound: local x -8..+8, z -10.2..-1.2)
+      const hW = 16.0;
+      const hD = 9.0;
+      const hH = 4.35;
+      const hCx = 0;
+      const hCz = -5.7;
+      const wt = 0.42;
+      const doorW = 3.0;
 
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.4, 7.8), trimMat);
-      roof.position.set(0, 4.35, -6.2);
-      group.add(roof);
+      const interiorFloor = new THREE.Mesh(
+        new THREE.BoxGeometry(hW - 0.2, 0.14, hD - 0.2),
+        new THREE.MeshStandardMaterial({ color: '#5c554c', roughness: 0.85 })
+      );
+      interiorFloor.position.set(hCx, 0.18, hCz);
+      interiorFloor.receiveShadow = true;
+      group.add(interiorFloor);
 
-      // Glowing campfire / beacon workbench in center
+      // Shelter House Roof + Rooftop Solar Panels + Water Heater Vent
+      const houseRoof = new THREE.Mesh(new THREE.BoxGeometry(hW + 1.0, 0.36, hD + 1.0), trimMat);
+      houseRoof.position.set(hCx, hH + 0.18, hCz);
+      houseRoof.castShadow = true;
+      houseRoof.receiveShadow = true;
+      group.add(houseRoof);
+
+      const solarMat = new THREE.MeshStandardMaterial({
+        color: '#1e3a5f',
+        roughness: 0.22,
+        metalness: 0.65,
+      });
+      [-4.2, 0, 4.2].forEach((sx) => {
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.08, 2.1), solarMat);
+        panel.position.set(sx, hH + 0.56, hCz - 1.2);
+        panel.rotation.x = 0.24;
+        group.add(panel);
+      });
+
+      // Outer Walls of Shelter House (North back, West, East, Split South front doorway)
+      const bWall = new THREE.Mesh(new THREE.BoxGeometry(hW, hH, wt), wallMat);
+      bWall.position.set(hCx, hH / 2, hCz - hD / 2 + wt / 2);
+      bWall.castShadow = true;
+      bWall.receiveShadow = true;
+      const lWall = new THREE.Mesh(new THREE.BoxGeometry(wt, hH, hD), wallMat);
+      lWall.position.set(hCx - hW / 2 + wt / 2, hH / 2, hCz);
+      lWall.castShadow = true;
+      lWall.receiveShadow = true;
+      const rWall = new THREE.Mesh(new THREE.BoxGeometry(wt, hH, hD), wallMat);
+      rWall.position.set(hCx + hW / 2 - wt / 2, hH / 2, hCz);
+      rWall.castShadow = true;
+      rWall.receiveShadow = true;
+
+      const frontSegW = (hW - doorW) / 2;
+      const fWallL = new THREE.Mesh(new THREE.BoxGeometry(frontSegW, hH, wt), wallMat);
+      fWallL.position.set(hCx - hW / 2 + frontSegW / 2, hH / 2, hCz + hD / 2 - wt / 2);
+      const fWallR = new THREE.Mesh(new THREE.BoxGeometry(frontSegW, hH, wt), wallMat);
+      fWallR.position.set(hCx + hW / 2 - frontSegW / 2, hH / 2, hCz + hD / 2 - wt / 2);
+      const fLintel = new THREE.Mesh(new THREE.BoxGeometry(doorW, 1.15, wt), wallMat);
+      fLintel.position.set(hCx, hH - 0.57, hCz + hD / 2 - wt / 2);
+      group.add(bWall, lWall, rWall, fWallL, fWallR, fLintel);
+
+      // Front Porch Canopy, Windows & Outpost Haven Signboard
+      const porchCanopy = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.22, 1.85), darkSteelMat);
+      porchCanopy.position.set(0, 3.3, hCz + hD / 2 + 0.9);
+      group.add(porchCanopy);
+      [-2.35, 2.35].forEach((px) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 3.3, 0.16), darkSteelMat);
+        post.position.set(px, 1.65, hCz + hD / 2 + 1.65);
+        group.add(post);
+      });
+      [-4.6, 4.6].forEach((wx) => {
+        const win = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.25, 0.16), glassTransomMat);
+        win.position.set(wx, 2.25, hCz + hD / 2 + 0.02);
+        group.add(win);
+      });
+      const shelterSignTex = getOrCreateBuildingSignTexture(lm.name + ' SHELTER', lm.accentColor);
+      const shelterSign = new THREE.Mesh(
+        new THREE.BoxGeometry(5.8, 1.05, 0.16),
+        new THREE.MeshStandardMaterial({ map: shelterSignTex, roughness: 0.42, metalness: 0.15 })
+      );
+      shelterSign.position.set(0, 3.95, hCz + hD / 2 + 0.12);
+      group.add(shelterSign);
+
+      // Interior Partition Walls dividing 4 real Survival Rooms (with wide walkable interior doorways!):
+      // West Half: Bunk Quarters (front-left) & Medical Triage Room (back-left)
+      // East Half: Armory & Radio Command (front-right) & Pantry / Rations Room (back-right)
+      const partMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.82 });
+      // Center Spine Wall (split leaving wide central hall gap z = -4.2..-1.6)
+      const midDivider = new THREE.Mesh(new THREE.BoxGeometry(0.28, hH - 0.2, 4.4), partMat);
+      midDivider.position.set(0, (hH - 0.2) / 2, hCz - 2.1);
+      // West Room Divider (separating Bunk Quarters & Medical Room, doorway near center)
+      const westDiv = new THREE.Mesh(new THREE.BoxGeometry(5.2, hH - 0.2, 0.28), partMat);
+      westDiv.position.set(-5.2, (hH - 0.2) / 2, hCz - 0.2);
+      // East Room Divider (separating Armory & Pantry, doorway near center)
+      const eastDiv = new THREE.Mesh(new THREE.BoxGeometry(5.2, hH - 0.2, 0.28), partMat);
+      eastDiv.position.set(5.2, (hH - 0.2) / 2, hCz - 0.2);
+      group.add(midDivider, westDiv, eastDiv);
+
+      // Warm Interior Ceiling Strip Lamps inside all 4 rooms
+      const warmLampMat = new THREE.MeshBasicMaterial({ color: '#fef3c7' });
+      [[-4.2, hCz - 2.3], [-4.2, hCz + 2.1], [4.2, hCz - 2.3], [4.2, hCz + 2.1]].forEach(([lx, lz]) => {
+        const lamp = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 0.3), warmLampMat);
+        lamp.position.set(lx, hH - 0.18, lz);
+        group.add(lamp);
+      });
+
+      // Room 1 (Front-Left): Survivor Bunk Beds & Footlockers
+      const woodMat = new THREE.MeshStandardMaterial({ color: '#785032', roughness: 0.84 });
+      const blanketMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.88 });
+      const bunkBed = new THREE.Group();
+      for (const by of [0.52, 1.68]) {
+        const mattr = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.22, 1.05), blanketMat);
+        mattr.position.y = by;
+        bunkBed.add(mattr);
+      }
+      [[-1.0, -0.48], [1.0, -0.48], [-1.0, 0.48], [1.0, 0.48]].forEach(([px, pz]) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.3, 0.1), darkSteelMat);
+        post.position.set(px, 1.15, pz);
+        bunkBed.add(post);
+      });
+      bunkBed.position.set(-6.1, 0.18, hCz + 2.35);
+      group.add(bunkBed);
+
+      // Room 2 (Back-Left): Medical Triage Cot & Red-Cross Medicine Cabinet
+      const medCot = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.62, 1.0), new THREE.MeshStandardMaterial({ color: '#0f766e', roughness: 0.82 }));
+      medCot.position.set(-6.0, 0.52, hCz - 2.6);
+      const medCab = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.9, 0.55), new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.45 }));
+      medCab.position.set(-2.4, 1.12, hCz - 3.9);
+      const medCrossMat = new THREE.MeshBasicMaterial({ color: '#dc2626' });
+      const mcH = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.16, 0.58), medCrossMat);
+      mcH.position.set(-2.4, 1.48, hCz - 3.88);
+      const mcV = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.55, 0.58), medCrossMat);
+      mcV.position.set(-2.4, 1.48, hCz - 3.88);
+      group.add(medCot, medCab, mcH, mcV);
+
+      // Room 3 (Front-Right): Tactical Armory Gun Rack & Mission Radio Table
+      const mapTable = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.88, 1.25), woodMat);
+      mapTable.position.set(5.4, 0.62, hCz + 2.25);
+      const radioBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.4), darkSteelMat);
+      radioBox.position.set(5.8, 1.25, hCz + 2.25);
+      const radioLed = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.42), new THREE.MeshBasicMaterial({ color: '#22c55e' }));
+      radioLed.position.set(5.8, 1.28, hCz + 2.25);
+      const gunRack = new THREE.Mesh(new THREE.BoxGeometry(0.55, 2.0, 2.2), darkSteelMat);
+      gunRack.position.set(7.2, 1.18, hCz + 2.2);
+      group.add(mapTable, radioBox, radioLed, gunRack);
+
+      // Room 4 (Back-Right): Food Pantry Shelving & Water Jugs
+      const pantryShelf = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.1, 0.72), darkSteelMat);
+      pantryShelf.position.set(4.5, 1.22, hCz - 3.85);
+      const jugMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.25, metalness: 0.15 });
+      [3.4, 4.1, 4.8, 5.5].forEach((jx) => {
+        const jug = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.22, 0.48, 8), jugMat);
+        jug.position.set(jx, 0.82, hCz - 3.8);
+        const can = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.32, 0.36), new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.7 }));
+        can.position.set(jx, 1.56, hCz - 3.8);
+        group.add(jug, can);
+      });
+      group.add(pantryShelf);
+
+      // Solid Physics Colliders for the 4-Room Shelter House Walls & Partitions (leaving doorways wide open!)
+      this.colliders.push(
+        // Back wall (-Z)
+        { minX: lm.x - hW / 2, maxX: lm.x + hW / 2, minZ: lm.z + hCz - hD / 2, maxZ: lm.z + hCz - hD / 2 + wt + 0.15, minY: 0, maxY: hH + 0.4 },
+        // West wall (-X)
+        { minX: lm.x - hW / 2, maxX: lm.x - hW / 2 + wt + 0.15, minZ: lm.z + hCz - hD / 2, maxZ: lm.z + hCz + hD / 2, minY: 0, maxY: hH + 0.4 },
+        // East wall (+X)
+        { minX: lm.x + hW / 2 - wt - 0.15, maxX: lm.x + hW / 2, minZ: lm.z + hCz - hD / 2, maxZ: lm.z + hCz + hD / 2, minY: 0, maxY: hH + 0.4 },
+        // Front wall left & right of 3.0m center door
+        { minX: lm.x - hW / 2, maxX: lm.x - doorW / 2, minZ: lm.z + hCz + hD / 2 - wt - 0.15, maxZ: lm.z + hCz + hD / 2, minY: 0, maxY: hH + 0.4 },
+        { minX: lm.x + doorW / 2, maxX: lm.x + hW / 2, minZ: lm.z + hCz + hD / 2 - wt - 0.15, maxZ: lm.z + hCz + hD / 2, minY: 0, maxY: hH + 0.4 },
+        // Interior room dividers (with wide walkable hall openings!)
+        { minX: lm.x - 0.22, maxX: lm.x + 0.22, minZ: lm.z + hCz - 4.3, maxZ: lm.z + hCz + 0.1, minY: 0, maxY: hH },
+        { minX: lm.x - 7.8, maxX: lm.x - 2.6, minZ: lm.z + hCz - 0.4, maxZ: lm.z + hCz, minY: 0, maxY: hH },
+        { minX: lm.x + 2.6, maxX: lm.x + 7.8, minZ: lm.z + hCz - 0.4, maxZ: lm.z + hCz, minY: 0, maxY: hH }
+      );
+
+      // 2. SURVIVAL WATER STORAGE STATION (Elevated Steel Water Tower + Twin Blue Cistern Tanks + Filtration Tap)
+      // Positioned in SW Courtyard (local x = -8.4, z = +5.8 -> world x = -68.4, z = 65.8)
+      const waterGroup = new THREE.Group();
+      waterGroup.position.set(-8.4, 0, 5.8);
+      const tankMat = new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.36, metalness: 0.22 });
+      const pipeMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.42, metalness: 0.72 });
+
+      // Elevated Steel Tank Tower
+      for (const [lx, lz] of [[-0.95, -0.95], [0.95, -0.95], [-0.95, 0.95], [0.95, 0.95]]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 3.6, 6), pipeMat);
+        leg.position.set(lx, 1.8, lz);
+        waterGroup.add(leg);
+      }
+      const towerPlatform = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.18, 2.5), darkSteelMat);
+      towerPlatform.position.y = 3.55;
+      const bigTank = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 2.2, 16), tankMat);
+      bigTank.position.y = 4.75;
+      bigTank.castShadow = true;
+      const tankCap = new THREE.Mesh(new THREE.ConeGeometry(1.22, 0.55, 16), pipeMat);
+      tankCap.position.y = 6.12;
+      waterGroup.add(towerPlatform, bigTank, tankCap);
+
+      // Ground-level Reserve Cistern Drum + Glowing Blue Filtration Spigot
+      const groundCistern = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.96, 1.95, 14), tankMat);
+      groundCistern.position.set(2.3, 1.0, -0.2);
+      groundCistern.castShadow = true;
+      const waterPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.3, 8), pipeMat);
+      waterPipe.rotation.z = Math.PI / 2;
+      waterPipe.position.set(1.15, 1.5, -0.2);
+      const tapLight = new THREE.Mesh(
+        new THREE.BoxGeometry(0.32, 0.32, 0.32),
+        new THREE.MeshBasicMaterial({ color: '#38bdf8' })
+      );
+      tapLight.position.set(2.3, 2.15, -0.2);
+      waterGroup.add(groundCistern, waterPipe, tapLight);
+      group.add(waterGroup);
+
+      this.colliders.push({
+        minX: lm.x - 9.8,
+        maxX: lm.x - 5.1,
+        minZ: lm.z + 4.4,
+        maxZ: lm.z + 7.2,
+        minY: 0,
+        maxY: 6.4,
+      });
+
+      // 3. COVERED MISSION VEHICLE CARPORT BAY (East of Outpost Haven at world x = -43, z = 62 -> local x = +17, z = +2)
+      const carport = new THREE.Group();
+      carport.position.set(17.0, 0, 2.0);
+      const bayPad = new THREE.Mesh(
+        new THREE.BoxGeometry(9.6, 0.12, 24.5),
+        new THREE.MeshStandardMaterial({ color: '#38414d', roughness: 0.85 })
+      );
+      bayPad.position.y = 0.06;
+      bayPad.receiveShadow = true;
+      carport.add(bayPad);
+
+      // Painted Yellow Mission Readiness Parking Bay Lines
+      const stripeMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
+      for (const bz of [-11.0, -3.5, 4.0, 11.5]) {
+        const line = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.02, 0.16), stripeMat);
+        line.position.set(0, 0.13, bz);
+        carport.add(line);
+      }
+
+      // Steel Carport Roof Canopy & Corner Support Columns (keep vehicle lanes 100% clear to drive straight out!)
+      const portRoof = new THREE.Mesh(new THREE.BoxGeometry(9.2, 0.24, 24.0), darkSteelMat);
+      portRoof.position.set(0, 4.35, 0);
+      portRoof.castShadow = true;
+      carport.add(portRoof);
+      for (const px of [-4.4, 4.4]) {
+        for (const pz of [-11.5, 0, 11.5]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.24, 4.35, 0.24), darkSteelMat);
+          post.position.set(px, 2.18, pz);
+          carport.add(post);
+        }
+      }
+      // Red Fuel Drums & Tool Cabinet beside the north carport post
+      const fuelDrumMat = new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.45, metalness: 0.42 });
+      [-3.5, -2.6].forEach((fx) => {
+        const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.96, 10), fuelDrumMat);
+        drum.position.set(fx, 0.56, -11.3);
+        carport.add(drum);
+      });
+      group.add(carport);
+
+      // 4. Courtyard Command Workbench & Warm Beacon Lantern
       const bench = new THREE.Mesh(
         new THREE.BoxGeometry(2.2, 1.0, 1.2),
-        new THREE.MeshStandardMaterial({ color: '#5c3c24', roughness: 0.85 })
+        new THREE.MeshStandardMaterial({ color: '#7a5234', roughness: 0.8 })
       );
-      bench.position.set(0, 0.55, 1.5);
+      bench.position.set(0, 0.55, 1.8);
       group.add(bench);
 
       const lantern = new THREE.Mesh(
@@ -1523,15 +2131,16 @@ export class ApocalypseEngine {
           emissiveIntensity: 1.8,
         })
       );
-      lantern.position.set(0, 1.25, 1.5);
+      lantern.position.set(0, 1.25, 1.8);
       group.add(lantern);
 
       this.colliders.push({
-        minX: lm.x - 5,
-        maxX: lm.x + 5,
-        minZ: lm.z - 9.7,
-        maxZ: lm.z - 2.7,
-        maxY: 4.5,
+        minX: lm.x - 1.2,
+        maxX: lm.x + 1.2,
+        minZ: lm.z + 1.1,
+        maxZ: lm.z + 2.5,
+        minY: 0,
+        maxY: 1.6,
       });
 
       this.scene.add(group);
@@ -1544,30 +2153,66 @@ export class ApocalypseEngine {
       const t = 0.55;
       const doorW = Math.min(5.2, lm.width * 0.34);
 
-      // Interior Floor
+      // Grounded stepped concrete sidewalk apron / plinth
+      const apron = new THREE.Mesh(
+        new THREE.BoxGeometry(lm.width + 1.5, 0.16, lm.depth + 1.5),
+        concreteMat
+      );
+      apron.position.y = 0.08;
+      apron.receiveShadow = true;
+      group.add(apron);
+
+      // Interior Floor (dark stained linoleum/tile for creepy buildings, brighter concrete otherwise)
+      const isCreepy = Boolean(lm.creepyInterior);
+      const interiorFloorMat = isCreepy
+        ? new THREE.MeshStandardMaterial({
+            color: lm.kind === 'hospital' || lm.kind === 'clinic' ? '#252d2c' : '#26292e',
+            normalMap: this.textures.terrainNormal,
+            roughness: 0.76,
+            metalness: 0.08,
+          })
+        : floorMat;
       const floor = new THREE.Mesh(
         new THREE.BoxGeometry(lm.width, 0.14, lm.depth),
-        floorMat
+        interiorFloorMat
       );
-      floor.position.y = 0.07;
+      floor.position.y = 0.14;
       floor.receiveShadow = true;
       group.add(floor);
 
-      // Roof Slab + Accent Fascia Band
+      // Roof Slab + Accent Fascia Band + Raised Parapet Lip
       const roof = new THREE.Mesh(
-        new THREE.BoxGeometry(lm.width + 0.5, 0.55, lm.depth + 0.5),
-        new THREE.MeshStandardMaterial({ color: '#1f242b', roughness: 0.85 })
+        new THREE.BoxGeometry(lm.width + 0.55, 0.55, lm.depth + 0.55),
+        new THREE.MeshStandardMaterial({ color: '#3b4552', roughness: 0.82 })
       );
       roof.position.y = lm.height + 0.25;
       roof.castShadow = true;
+      roof.receiveShadow = true;
       group.add(roof);
 
       const fascia = new THREE.Mesh(
-        new THREE.BoxGeometry(lm.width + 0.7, 0.9, lm.depth + 0.7),
+        new THREE.BoxGeometry(lm.width + 0.8, 0.88, lm.depth + 0.8),
         trimMat
       );
-      fascia.position.y = lm.height - 0.35;
+      fascia.position.y = lm.height - 0.32;
       group.add(fascia);
+
+      // Rooftop architectural skylight (skip center clutter if building has an accessible rooftop helipad/deck)
+      if (!lm.hasElevator) {
+        const skylightFrame = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.min(5.2, lm.width * 0.32), 0.38, Math.min(3.6, lm.depth * 0.24)),
+          darkSteelMat
+        );
+        skylightFrame.position.set(lm.width * 0.12, lm.height + 0.68, lm.depth * 0.1);
+        group.add(skylightFrame);
+
+        const skylightGlass = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.min(4.7, lm.width * 0.29), 0.12, Math.min(3.1, lm.depth * 0.21)),
+          glassTransomMat
+        );
+        skylightGlass.position.set(lm.width * 0.12, lm.height + 0.9, lm.depth * 0.1);
+        group.add(skylightGlass);
+      }
 
       // Back wall (-Z)
       const backW = new THREE.Mesh(new THREE.BoxGeometry(lm.width, lm.height, t), wallMat);
@@ -1596,11 +2241,13 @@ export class ApocalypseEngine {
         const fl = new THREE.Mesh(new THREE.BoxGeometry(sideW, lm.height, t), wallMat);
         fl.position.set(-lm.width / 2 + sideW / 2, lm.height / 2, lm.depth / 2 - t / 2);
         fl.castShadow = true;
+        fl.receiveShadow = true;
         group.add(fl);
 
         const fr = new THREE.Mesh(new THREE.BoxGeometry(sideW, lm.height, t), wallMat);
         fr.position.set(lm.width / 2 - sideW / 2, lm.height / 2, lm.depth / 2 - t / 2);
         fr.castShadow = true;
+        fr.receiveShadow = true;
         group.add(fr);
 
         // Lintel above door
@@ -1608,86 +2255,268 @@ export class ApocalypseEngine {
         const lintel = new THREE.Mesh(new THREE.BoxGeometry(doorW, lintelH, t), wallMat);
         lintel.position.set(0, lm.height - lintelH / 2, lm.depth / 2 - t / 2);
         group.add(lintel);
+
+        // Crisp dark-steel doorway surround jambs & glossy sky-glass transom pane
+        [-doorW / 2 + 0.08, doorW / 2 - 0.08].forEach((jx) => {
+          const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 3.65, t + 0.16), darkSteelMat);
+          jamb.position.set(jx, 1.82, lm.depth / 2 - t / 2 + 0.04);
+          group.add(jamb);
+        });
+        const transomFrame = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.24, 0.54, 0.26), darkSteelMat);
+        transomFrame.position.set(0, 3.55, lm.depth / 2 + 0.04);
+        group.add(transomFrame);
+        const transomGlass = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.28, 0.36, 0.3), glassTransomMat);
+        transomGlass.position.set(0, 3.55, lm.depth / 2 + 0.05);
+        group.add(transomGlass);
       }
 
-      // Colliders for the 4 solid wall segments (leaving doorway open!)
+      // Colliders for the 4 solid wall segments (leaving doorway open; maxY stops at roof deck so rooftop is walkable!)
+      const wallColMaxY = lm.height + 0.1;
       this.colliders.push(
-        { minX: lm.x - lm.width / 2, maxX: lm.x + lm.width / 2, minZ: lm.z - lm.depth / 2, maxZ: lm.z - lm.depth / 2 + t + 0.3, maxY: lm.height },
-        { minX: lm.x - lm.width / 2, maxX: lm.x - lm.width / 2 + t + 0.3, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, maxY: lm.height },
-        { minX: lm.x + lm.width / 2 - t - 0.3, maxX: lm.x + lm.width / 2, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, maxY: lm.height }
+        { minX: lm.x - lm.width / 2, maxX: lm.x + lm.width / 2, minZ: lm.z - lm.depth / 2, maxZ: lm.z - lm.depth / 2 + t + 0.3, minY: 0, maxY: wallColMaxY },
+        { minX: lm.x - lm.width / 2, maxX: lm.x - lm.width / 2 + t + 0.3, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, minY: 0, maxY: wallColMaxY },
+        { minX: lm.x + lm.width / 2 - t - 0.3, maxX: lm.x + lm.width / 2, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, minY: 0, maxY: wallColMaxY }
       );
       if (sideW > 0.6) {
         this.colliders.push(
-          { minX: lm.x - lm.width / 2, maxX: lm.x - doorW / 2, minZ: lm.z + lm.depth / 2 - t - 0.3, maxZ: lm.z + lm.depth / 2, maxY: lm.height },
-          { minX: lm.x + doorW / 2, maxX: lm.x + lm.width / 2, minZ: lm.z + lm.depth / 2 - t - 0.3, maxZ: lm.z + lm.depth / 2, maxY: lm.height }
+          { minX: lm.x - lm.width / 2, maxX: lm.x - doorW / 2, minZ: lm.z + lm.depth / 2 - t - 0.3, maxZ: lm.z + lm.depth / 2, minY: 0, maxY: wallColMaxY },
+          { minX: lm.x + doorW / 2, maxX: lm.x + lm.width / 2, minZ: lm.z + lm.depth / 2 - t - 0.3, maxZ: lm.z + lm.depth / 2, minY: 0, maxY: wallColMaxY }
         );
       }
 
-      // === EXPANSIVE INTERIOR ROOMS & DETAILED PROPS ===
+      // === EXPANSIVE INTERIOR ROOMS & DETAILED / CREEPY PROPS ===
       const partitionMat = new THREE.MeshStandardMaterial({
-        color: '#2d3748',
-        roughness: 0.85,
+        color: isCreepy ? '#323a42' : '#b5c0cc',
+        roughness: 0.84,
         normalMap: this.textures.terrainNormal,
       });
-      const deskMat = new THREE.MeshStandardMaterial({ color: '#3e2723', roughness: 0.75 });
-      const metalPropMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.5, roughness: 0.4 });
+      const deskMat = new THREE.MeshStandardMaterial({ color: isCreepy ? '#452e22' : '#6b4735', roughness: 0.78 });
+      const metalPropMat = new THREE.MeshStandardMaterial({ color: isCreepy ? '#3f4954' : '#64748b', metalness: 0.45, roughness: 0.45 });
       const glowingScreenMat = new THREE.MeshStandardMaterial({
-        color: '#0ea5e9',
-        emissive: new THREE.Color('#0284c7'),
-        emissiveIntensity: 1.5,
+        color: isCreepy ? '#ef4444' : '#38bdf8',
+        emissive: new THREE.Color(isCreepy ? '#991b1b' : '#0284c7'),
+        emissiveIntensity: 1.4,
       });
 
-      // 1. Transverse Interior Partition Wall (Dividing Large Building into Front Room & Back Room)
-      if (lm.width > 6 && lm.depth > 8) {
-        const partW1 = new THREE.Mesh(new THREE.BoxGeometry(lm.width * 0.35, lm.height * 0.9, 0.4), partitionMat);
-        partW1.position.set(-lm.width * 0.3, (lm.height * 0.9) / 2, -1.5);
+      // 1. Transverse Interior Partition Wall (keep lobby clear on elevator right side!) + Solid Colliders
+      const partHeight = Math.min(lm.height * 0.86, 4.4);
+      if (lm.width > 6 && lm.depth > 8 && lm.kind !== 'train_station') {
+        const pwLen = lm.width * 0.32;
+        const partW1 = new THREE.Mesh(new THREE.BoxGeometry(pwLen, partHeight, 0.4), partitionMat);
+        partW1.position.set(-lm.width * 0.31, partHeight / 2, -1.5);
         partW1.castShadow = true;
         group.add(partW1);
+        this.colliders.push({
+          minX: lm.x - lm.width * 0.31 - pwLen / 2,
+          maxX: lm.x - lm.width * 0.31 + pwLen / 2,
+          minZ: lm.z - 1.75,
+          maxZ: lm.z - 1.25,
+          minY: 0,
+          maxY: partHeight,
+        });
 
-        const partW2 = new THREE.Mesh(new THREE.BoxGeometry(lm.width * 0.35, lm.height * 0.9, 0.4), partitionMat);
-        partW2.position.set(lm.width * 0.3, (lm.height * 0.9) / 2, -1.5);
-        partW2.castShadow = true;
-        group.add(partW2);
+        if (!lm.hasElevator) {
+          const partW2 = new THREE.Mesh(new THREE.BoxGeometry(pwLen, partHeight, 0.4), partitionMat);
+          partW2.position.set(lm.width * 0.31, partHeight / 2, -1.5);
+          partW2.castShadow = true;
+          group.add(partW2);
+          this.colliders.push({
+            minX: lm.x + lm.width * 0.31 - pwLen / 2,
+            maxX: lm.x + lm.width * 0.31 + pwLen / 2,
+            minZ: lm.z - 1.75,
+            maxZ: lm.z - 1.25,
+            minY: 0,
+            maxY: partHeight,
+          });
+        }
       }
 
       // 2. Room Props: Desks, Workstations, Lockers, Filing Cabinets & Shelving
       const desk = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.9, 1.2), deskMat);
-      desk.position.set(0, 0.45, -lm.depth * 0.25);
+      desk.position.set(-lm.width * 0.14, 0.45, -lm.depth * 0.26);
       desk.castShadow = true;
       group.add(desk);
 
       const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.15), glowingScreenMat);
-      monitor.position.set(0, 1.15, -lm.depth * 0.25);
+      monitor.position.set(-lm.width * 0.14, 1.15, -lm.depth * 0.26);
       group.add(monitor);
 
-      // Steel Lockers along side walls
-      [-lm.width * 0.42, lm.width * 0.42].forEach((lx) => {
-        const locker = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 1.6), metalPropMat);
-        locker.position.set(lx, 1.2, -lm.depth * 0.35);
-        locker.castShadow = true;
-        group.add(locker);
-      });
+      // Steel Lockers along left wall
+      const lockerL = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 1.6), metalPropMat);
+      lockerL.position.set(-lm.width * 0.42, 1.2, -lm.depth * 0.34);
+      lockerL.castShadow = true;
+      group.add(lockerL);
+      if (!lm.hasElevator) {
+        const lockerR = new THREE.Mesh(new THREE.BoxGeometry(0.8, 2.4, 1.6), metalPropMat);
+        lockerR.position.set(lm.width * 0.42, 1.2, -lm.depth * 0.34);
+        lockerR.castShadow = true;
+        group.add(lockerR);
+      }
 
       // Storage Crates / Pallets
-      [-lm.width * 0.3, lm.width * 0.3].forEach((cx, idx) => {
+      [-lm.width * 0.3, lm.width * 0.28].forEach((cx, idx) => {
         const crate = new THREE.Mesh(
           new THREE.BoxGeometry(1.4, 1.1, 1.4),
-          new THREE.MeshStandardMaterial({ color: idx === 0 ? '#7c2d12' : '#3f3f46', roughness: 0.9 })
+          new THREE.MeshStandardMaterial({ color: idx === 0 ? '#854322' : '#434b57', roughness: 0.88 })
         );
-        crate.position.set(cx, 0.55, lm.depth * 0.25);
+        crate.position.set(cx, 0.55, lm.depth * 0.24);
         crate.castShadow = true;
         group.add(crate);
       });
 
-      // Emissive ceiling fixture (zero dynamic PointLight overhead for cool thermal performance)
-      const ceilingLamp = new THREE.Mesh(
-        new THREE.BoxGeometry(1.4, 0.12, 0.45),
-        new THREE.MeshBasicMaterial({
-          color: lm.kind === 'hospital' ? '#5eead4' : lm.kind === 'warehouse' ? '#fcd34d' : '#bae6fd',
-        })
-      );
-      ceilingLamp.position.set(0, lm.height - 0.28, 0);
-      group.add(ceilingLamp);
+      // Ceiling fixture (crooked flickering fluorescent in creepy buildings; steady fixture otherwise)
+      const lampY = Math.min(lm.height - 0.35, 4.6);
+      if (isCreepy) {
+        const baseLampHex =
+          lm.kind === 'hospital' || lm.kind === 'clinic' || lm.kind === 'pharmacy'
+            ? '#6ee7b7'
+            : '#dbeafe';
+        [-lm.width * 0.22, lm.width * 0.18].forEach((fx, fi) => {
+          const tubeMat = new THREE.MeshBasicMaterial({ color: baseLampHex });
+          const tube = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.24), tubeMat);
+          tube.position.set(fx, lampY, fi === 0 ? -lm.depth * 0.12 : lm.depth * 0.14);
+          tube.rotation.z = fi === 0 ? 0.14 : -0.06; // Hanging crooked wire
+          group.add(tube);
+          this.flickeringFixtures.push({
+            mat: tubeMat,
+            baseColor: new THREE.Color(baseLampHex),
+            phase: lm.x * 0.17 + fi * 2.3,
+            speed: 5.5 + fi * 3.2,
+            isRed: false,
+          });
+        });
+
+        // Dim crimson emergency EXIT wall sconce inside creepy interior
+        const redMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+        const exitSign = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.36, 0.12), redMat);
+        exitSign.position.set(0, 3.85, -lm.depth / 2 + 0.72);
+        group.add(exitSign);
+        this.flickeringFixtures.push({
+          mat: redMat,
+          baseColor: new THREE.Color('#ef4444'),
+          phase: lm.z * 0.13,
+          speed: 2.2,
+          isRed: true,
+        });
+
+        // Creepy crimson grime / blood-splatter floor decals (polygonOffset prevents z-fighting)
+        const bloodMat = new THREE.MeshStandardMaterial({
+          color: '#4c0a0a',
+          roughness: 0.32,
+          metalness: 0.12,
+          transparent: true,
+          opacity: 0.82,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
+        const splatterGeo = new THREE.CircleGeometry(1, 10);
+        splatterGeo.rotateX(-Math.PI / 2);
+        [
+          [-lm.width * 0.18, lm.depth * 0.1, 1.35],
+          [lm.width * 0.14, -lm.depth * 0.18, 1.05],
+          [-lm.width * 0.05, -lm.depth * 0.02, 0.85],
+        ].forEach(([bx, bz, br]) => {
+          const stain = new THREE.Mesh(splatterGeo, bloodMat);
+          stain.position.set(bx, 0.22, bz);
+          stain.scale.set(br, 1, br * 0.76);
+          stain.rotation.y = bx * 0.7;
+          group.add(stain);
+        });
+
+        // Low eerie indoor haze layer hovering above floor
+        const hazeMat = new THREE.MeshBasicMaterial({
+          color: lm.kind === 'hospital' || lm.kind === 'clinic' ? '#172e2a' : '#181e24',
+          transparent: true,
+          opacity: 0.16,
+          depthWrite: false,
+        });
+        const hazePlane = new THREE.Mesh(
+          new THREE.PlaneGeometry(lm.width - 1.4, lm.depth - 1.4),
+          hazeMat
+        );
+        hazePlane.rotation.x = -Math.PI / 2;
+        hazePlane.position.y = 0.55;
+        group.add(hazePlane);
+
+        // Hospital / Clinic / Pharmacy creepy medical horror props (overturned gurneys, IV stands, biohazard drums)
+        if (lm.kind === 'hospital' || lm.kind === 'clinic' || lm.kind === 'pharmacy') {
+          const bedFrameMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.55, roughness: 0.45 });
+          const sheetMat = new THREE.MeshStandardMaterial({ color: '#cbd5d1', roughness: 0.92 });
+          const bioMat = new THREE.MeshStandardMaterial({ color: '#ca8a04', roughness: 0.55, metalness: 0.2 });
+
+          [
+            [-lm.width * 0.28, lm.depth * 0.12, 0.22, 0.35],
+            [-lm.width * 0.12, -lm.depth * 0.08, -0.35, 0],
+            [lm.width * 0.12, lm.depth * 0.18, 0.6, 0.52],
+          ].forEach(([gx, gz, rotY, tiltZ]) => {
+            const gurney = new THREE.Group();
+            const frame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.16, 0.92), bedFrameMat);
+            frame.position.y = 0.75;
+            const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.16, 0.84), sheetMat);
+            mattress.position.y = 0.9;
+            gurney.add(frame, mattress);
+            [[-0.9, -0.36], [0.9, -0.36], [-0.9, 0.36], [0.9, 0.36]].forEach(([lx, lz]) => {
+              const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.75, 6), bedFrameMat);
+              leg.position.set(lx, 0.37, lz);
+              gurney.add(leg);
+            });
+            gurney.position.set(gx, 0.18, gz);
+            gurney.rotation.set(0, rotY, tiltZ);
+            group.add(gurney);
+          });
+
+          // Biohazard hazard barrels
+          [[-lm.width * 0.36, -lm.depth * 0.18], [lm.width * 0.06, -lm.depth * 0.34]].forEach(([dx, dz]) => {
+            const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 1.05, 10), bioMat);
+            drum.position.set(dx, 0.72, dz);
+            group.add(drum);
+          });
+        }
+
+        // Grocery Store / Supermarket / Mall / Shop creepy cluttered aisles & overturned shopping carts
+        if (lm.kind === 'supermarket' || lm.kind === 'shop' || lm.kind === 'mall') {
+          const cartSteel = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.7, roughness: 0.35 });
+          const boxColors = ['#991b1b', '#b45309', '#1e40af', '#166534'];
+          // Toppled shopping carts
+          [
+            [-lm.width * 0.2, lm.depth * 0.24, 0.55, 1.35],
+            [lm.width * 0.22, -lm.depth * 0.04, -0.8, 0.12],
+          ].forEach(([cx, cz, ry, rz]) => {
+            const cart = new THREE.Group();
+            const basket = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.5, 0.95), cartSteel);
+            basket.position.y = 0.66;
+            const handle = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.06, 0.06), trimMat);
+            handle.position.set(0, 0.94, -0.48);
+            cart.add(basket, handle);
+            cart.position.set(cx, 0.28, cz);
+            cart.rotation.set(0, ry, rz);
+            group.add(cart);
+          });
+
+          // Spilled grocery cartons scattered across dark floor
+          for (let sc = 0; sc < 6; sc++) {
+            const sx = ((sc % 3) - 1) * (lm.width * 0.22) + (sc % 2 ? 0.8 : -0.6);
+            const sz = (sc < 3 ? 0.16 : -0.18) * lm.depth;
+            const spilled = new THREE.Mesh(
+              new THREE.BoxGeometry(0.46, 0.34, 0.42),
+              new THREE.MeshStandardMaterial({ color: boxColors[sc % boxColors.length], roughness: 0.82 })
+            );
+            spilled.position.set(sx, 0.35, sz);
+            spilled.rotation.set(0.15 * (sc % 2), sc * 0.9, sc % 2 ? 0.32 : 0);
+            group.add(spilled);
+          }
+        }
+      } else {
+        const ceilingLamp = new THREE.Mesh(
+          new THREE.BoxGeometry(1.4, 0.12, 0.45),
+          new THREE.MeshBasicMaterial({
+            color: lm.kind === 'warehouse' ? '#fcd34d' : '#bae6fd',
+          })
+        );
+        ceilingLamp.position.set(0, lampY, 0);
+        group.add(ceilingLamp);
+      }
 
       // Special Hospital Antidote Synthesizer Terminal inside St. Mercy Central Hospital
       if (lm.id === 'med_hospital') {
@@ -1738,19 +2567,102 @@ export class ApocalypseEngine {
         const ch = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.6, 0.4), crossMat);
         ch.position.set(0, lm.height + 3.0, lm.depth / 2 + 0.1);
         group.add(cv, ch);
+      } else {
+        // Crisp readable architectural storefront signboard centered above the entrance canopy
+        const signW = Math.min(lm.width - 1.6, Math.max(4.6, doorW + 1.8));
+        const signTex = getOrCreateBuildingSignTexture(lm.name, lm.accentColor);
+        const signBoard = new THREE.Mesh(
+          new THREE.BoxGeometry(signW, 1.15, 0.18),
+          new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.4, metalness: 0.16 })
+        );
+        signBoard.position.set(0, Math.min(lm.height - 1.15, 4.75), lm.depth / 2 + 0.14);
+        group.add(signBoard);
       }
 
-      // Supermarket shelves inside FreshMart
-      if (lm.kind === 'supermarket') {
-        const shelfMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.7 });
-        [-6, 0, 6].forEach((sx) => {
-          const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 9.5), shelfMat);
-          shelf.position.set(sx, 1.1, -1.5);
+      // Supermarket shelves inside FreshMart (some tilted/knocked over for tense horror aisles!) + Solid Colliders
+      if (lm.kind === 'supermarket' || lm.kind === 'shop') {
+        const shelfMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.72 });
+        const shelfOffsets = lm.kind === 'supermarket' ? [-7, -2.2, 2.6, 7.2] : [-3.2, 3.2];
+        const shelfLen = lm.kind === 'supermarket' ? 9.5 : 5.4;
+        shelfOffsets.forEach((sx, si) => {
+          const shelf = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.25, shelfLen), shelfMat);
+          shelf.position.set(sx, si === 2 ? 0.82 : 1.18, -1.2);
+          if (si === 2) {
+            shelf.rotation.z = 0.68; // Knocked-over grocery aisle shelf!
+          }
           group.add(shelf);
+          this.colliders.push({
+            minX: lm.x + sx - 0.62,
+            maxX: lm.x + sx + 0.62,
+            minZ: lm.z - 1.2 - shelfLen / 2,
+            maxZ: lm.z - 1.2 + shelfLen / 2,
+            minY: 0,
+            maxY: si === 2 ? 1.5 : 2.35,
+          });
         });
       }
 
-      // Architectural corner pilasters, doorway overhang canopy, & rooftop HVAC machinery
+      // Train Station Architecture: Boarding Platform extending to Rail Tracks, Arched Shed Canopy, Ticket Booth & Departure Board
+      if (lm.kind === 'train_station') {
+        const platDeck = new THREE.Mesh(
+          new THREE.BoxGeometry(lm.width + 6, 0.52, 4.2),
+          concreteMat
+        );
+        platDeck.position.set(0, 0.26, lm.depth / 2 + 2.1);
+        platDeck.receiveShadow = true;
+        group.add(platDeck);
+
+        // High-visibility yellow platform safety edge line
+        const yellowEdge = new THREE.Mesh(
+          new THREE.BoxGeometry(lm.width + 5.8, 0.04, 0.28),
+          new THREE.MeshBasicMaterial({ color: '#facc15' })
+        );
+        yellowEdge.position.set(0, 0.54, lm.depth / 2 + 4.02);
+        group.add(yellowEdge);
+
+        // Arched Steel & Glass Platform Overhang Shed
+        const shedRoof = new THREE.Mesh(
+          new THREE.BoxGeometry(lm.width + 4.5, 0.22, 4.6),
+          darkSteelMat
+        );
+        shedRoof.position.set(0, 4.7, lm.depth / 2 + 2.2);
+        group.add(shedRoof);
+        for (let px = -lm.width * 0.44; px <= lm.width * 0.44; px += lm.width * 0.22) {
+          const stCol = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 4.4, 8), darkSteelMat);
+          stCol.position.set(px, 2.5, lm.depth / 2 + 3.4);
+          group.add(stCol);
+        }
+
+        // Illuminated Amber Departures Board & Ticket Booth inside concourse
+        const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(6.4, 1.65, 0.22), darkSteelMat);
+        boardFrame.position.set(0, 5.2, -lm.depth / 2 + 0.72);
+        const boardScreen = new THREE.Mesh(
+          new THREE.BoxGeometry(5.9, 1.22, 0.26),
+          new THREE.MeshBasicMaterial({ color: '#fbbf24' })
+        );
+        boardScreen.position.set(0, 5.2, -lm.depth / 2 + 0.74);
+        const ticketCounter = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.15, 1.35), deskMat);
+        ticketCounter.position.set(-lm.width * 0.24, 0.62, -lm.depth * 0.22);
+        group.add(boardFrame, boardScreen, ticketCounter);
+
+        // Waiting Benches on the platform & concourse
+        for (const bx of [-lm.width * 0.28, lm.width * 0.28]) {
+          const bench = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.52, 0.78), deskMat);
+          bench.position.set(bx, 0.72, lm.depth / 2 + 1.8);
+          group.add(bench);
+        }
+
+        this.colliders.push({
+          minX: lm.x - lm.width * 0.24 - 2.8,
+          maxX: lm.x - lm.width * 0.24 + 2.8,
+          minZ: lm.z - lm.depth * 0.22 - 0.75,
+          maxZ: lm.z - lm.depth * 0.22 + 0.75,
+          minY: 0,
+          maxY: 1.5,
+        });
+      }
+
+      // Architectural corner pilasters, doorway overhang canopy + support columns, & rooftop HVAC machinery
       [
         [-lm.width / 2, -lm.depth / 2],
         [lm.width / 2, -lm.depth / 2],
@@ -1763,23 +2675,59 @@ export class ApocalypseEngine {
         group.add(pilaster);
       });
 
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(doorW + 1.4, 0.32, 1.9), trimMat);
-      canopy.position.set(0, 3.7, lm.depth / 2 + 0.85);
+      // Mid-height architectural concrete stringcourse bands for tall buildings
+      if (lm.height >= 8) {
+        for (let by = 4.35; by < lm.height - 2.2; by += 7.0) {
+          const belt = new THREE.Mesh(
+            new THREE.BoxGeometry(lm.width + 0.45, 0.36, lm.depth + 0.45),
+            concreteMat
+          );
+          belt.position.y = by;
+          group.add(belt);
+        }
+      }
+
+      const canopy = new THREE.Mesh(new THREE.BoxGeometry(doorW + 1.5, 0.34, 2.0), trimMat);
+      canopy.position.set(0, 3.85, lm.depth / 2 + 0.92);
       canopy.castShadow = true;
       group.add(canopy);
 
+      // Slender canopy support columns framing the entrance
+      [-doorW / 2 - 0.55, doorW / 2 + 0.55].forEach((cx) => {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.7, 8), darkSteelMat);
+        col.position.set(cx, 1.85, lm.depth / 2 + 1.65);
+        group.add(col);
+      });
+
       const hvac = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.35, 2.2), concreteMat);
-      hvac.position.set(-lm.width * 0.22, lm.height + 1.1, -lm.depth * 0.15);
+      hvac.position.set(-lm.width * 0.28, lm.height + 1.15, -lm.depth * 0.25);
       hvac.castShadow = true;
       group.add(hvac);
 
       const ventPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.8, 10), trimMat);
-      ventPipe.position.set(lm.width * 0.24, lm.height + 1.25, -lm.depth * 0.2);
+      ventPipe.position.set(-lm.width * 0.16, lm.height + 1.3, -lm.depth * 0.28);
       group.add(ventPipe);
 
-      this.spawnLootAtLandmark(lm, lm.kind === 'supermarket' || lm.kind === 'hospital' ? 4 : 2);
+      // Working 3D Panoramic Elevator, Walkable Upper Sky-Floors & Rooftop Observation Deck!
+      if (lm.hasElevator) {
+        this.buildBuildingElevatorAndUpperFloors(
+          lm,
+          group,
+          concreteMat,
+          darkSteelMat,
+          glassTransomMat,
+          floorMat,
+          trimMat
+        );
+      }
+
+      this.registerBuildingWindows(lm, doorW);
+      this.spawnLootAtLandmark(
+        lm,
+        lm.kind === 'supermarket' || lm.kind === 'hospital' || lm.kind === 'train_station' ? 4 : 2
+      );
     } else {
-      // Detailed multi-tier office tower with pilasters, overhanging cornice & damaged rooftop structure
+      // Detailed multi-tier office tower with pilasters, floor belt cornices, lobby canopy & rooftop structure
       const box = new THREE.Mesh(
         new THREE.BoxGeometry(lm.width, lm.height, lm.depth),
         wallMat
@@ -1790,18 +2738,54 @@ export class ApocalypseEngine {
       group.add(box);
 
       const plinth = new THREE.Mesh(
-        new THREE.BoxGeometry(lm.width + 0.7, 1.4, lm.depth + 0.7),
+        new THREE.BoxGeometry(lm.width + 0.9, 1.45, lm.depth + 0.9),
         concreteMat
       );
-      plinth.position.y = 0.7;
+      plinth.position.y = 0.72;
+      plinth.receiveShadow = true;
       group.add(plinth);
 
+      // Corner concrete pilasters for crisp tower silhouette
+      [
+        [-lm.width / 2, -lm.depth / 2],
+        [lm.width / 2, -lm.depth / 2],
+        [-lm.width / 2, lm.depth / 2],
+        [lm.width / 2, lm.depth / 2],
+      ].forEach(([px, pz]) => {
+        const pilaster = new THREE.Mesh(new THREE.BoxGeometry(1.05, lm.height + 0.4, 1.05), concreteMat);
+        pilaster.position.set(px, (lm.height + 0.4) / 2, pz);
+        group.add(pilaster);
+      });
+
+      // Architectural horizontal cornice belt bands
+      for (let by = 5.2; by < lm.height - 2.4; by += 7.0) {
+        const belt = new THREE.Mesh(
+          new THREE.BoxGeometry(lm.width + 0.42, 0.38, lm.depth + 0.42),
+          concreteMat
+        );
+        belt.position.y = by;
+        group.add(belt);
+      }
+
       const trim = new THREE.Mesh(
-        new THREE.BoxGeometry(lm.width + 0.85, 1.0, lm.depth + 0.85),
+        new THREE.BoxGeometry(lm.width + 0.95, 1.05, lm.depth + 0.95),
         trimMat
       );
       trim.position.y = lm.height - 0.35;
       group.add(trim);
+
+      // Street-level lobby canopy & tower signboard
+      const lobbyCanopy = new THREE.Mesh(new THREE.BoxGeometry(Math.min(6.4, lm.width * 0.5), 0.36, 1.8), trimMat);
+      lobbyCanopy.position.set(0, 3.7, lm.depth / 2 + 0.85);
+      group.add(lobbyCanopy);
+
+      const towerSignTex = getOrCreateBuildingSignTexture(lm.name, lm.accentColor);
+      const towerSign = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.min(lm.width - 1.6, 6.2), 1.2, 0.18),
+        new THREE.MeshStandardMaterial({ map: towerSignTex, roughness: 0.4, metalness: 0.18 })
+      );
+      towerSign.position.set(0, 4.65, lm.depth / 2 + 0.15);
+      group.add(towerSign);
 
       // Rooftop mechanical penthouse & comms mast
       const penthouse = new THREE.Mesh(
@@ -1811,10 +2795,11 @@ export class ApocalypseEngine {
       penthouse.position.set(0, lm.height + 1.4, 0);
       group.add(penthouse);
 
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 6.2, 8), trimMat);
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 6.2, 8), darkSteelMat);
       mast.position.set(lm.width * 0.18, lm.height + 4.8, -lm.depth * 0.12);
       group.add(mast);
 
+      this.registerBuildingWindows(lm, 4.4);
       this.colliders.push({
         minX: lm.x - lm.width / 2 - 0.3,
         maxX: lm.x + lm.width / 2 + 0.3,
@@ -1827,7 +2812,246 @@ export class ApocalypseEngine {
     this.scene.add(group);
   }
 
-  private spawnLootAtLandmark(lm: (typeof LANDMARKS)[number], count: number) {
+  private buildBuildingElevatorAndUpperFloors(
+    lm: (typeof LANDMARKS)[number],
+    group: THREE.Group,
+    concreteMat: THREE.MeshStandardMaterial,
+    darkSteelMat: THREE.MeshStandardMaterial,
+    glassTransomMat: THREE.MeshStandardMaterial,
+    floorMat: THREE.MeshStandardMaterial,
+    trimMat: THREE.MeshStandardMaterial
+  ) {
+    const roofY = lm.height + 0.54;
+    const hasMidFloor = lm.height >= 28;
+    const midY = Math.round(lm.height * 0.48);
+
+    const floors: { label: string; y: number }[] = hasMidFloor
+      ? [
+          { label: 'Ground Lobby', y: 0.14 },
+          { label: 'Sky Office Floor', y: midY + 0.18 },
+          { label: 'Rooftop Deck', y: roofY },
+        ]
+      : [
+          { label: 'Ground Floor', y: 0.14 },
+          { label: 'Rooftop Deck', y: roofY },
+        ];
+
+    // Shaft positioned in right-rear interior quadrant (easy walk-in access from front entrance!)
+    const localEx = lm.width * 0.3;
+    const localEz = -lm.depth * 0.22;
+    const worldEx = lm.x + localEx;
+    const worldEz = lm.z + localEz;
+    const shaftH = roofY + 3.6;
+
+    // 1. Panoramic Steel & Glass Elevator Shaft
+    const shaftGroup = new THREE.Group();
+    shaftGroup.position.set(localEx, 0, localEz);
+
+    const railPositions: [number, number][] = [
+      [-1.45, -1.45],
+      [1.45, -1.45],
+      [-1.45, 1.45],
+      [1.45, 1.45],
+    ];
+    for (const [rx, rz] of railPositions) {
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.18, shaftH, 0.18), darkSteelMat);
+      col.position.set(rx, shaftH / 2, rz);
+      shaftGroup.add(col);
+    }
+
+    // Translucent glass side & back shaft panels
+    const shaftGlassMat = new THREE.MeshStandardMaterial({
+      color: '#93c5fd',
+      transparent: true,
+      opacity: 0.24,
+      roughness: 0.12,
+      metalness: 0.55,
+      depthWrite: false,
+    });
+    const backPane = new THREE.Mesh(new THREE.BoxGeometry(2.8, shaftH, 0.08), shaftGlassMat);
+    backPane.position.set(0, shaftH / 2, -1.45);
+    const leftPane = new THREE.Mesh(new THREE.BoxGeometry(0.08, shaftH, 2.8), shaftGlassMat);
+    leftPane.position.set(-1.45, shaftH / 2, 0);
+    const rightPane = new THREE.Mesh(new THREE.BoxGeometry(0.08, shaftH, 2.8), shaftGlassMat);
+    rightPane.position.set(1.45, shaftH / 2, 0);
+    shaftGroup.add(backPane, leftPane, rightPane);
+
+    // Solid colliders for Elevator Shaft back, left & right walls (leaving front +Z doorway open!)
+    this.colliders.push(
+      { minX: worldEx - 1.55, maxX: worldEx + 1.55, minZ: worldEz - 1.62, maxZ: worldEz - 1.32, minY: 0, maxY: shaftH },
+      { minX: worldEx - 1.62, maxX: worldEx - 1.32, minZ: worldEz - 1.55, maxZ: worldEz + 1.55, minY: 0, maxY: shaftH },
+      { minX: worldEx + 1.32, maxX: worldEx + 1.62, minZ: worldEz - 1.55, maxZ: worldEz + 1.55, minY: 0, maxY: shaftH }
+    );
+
+    // Rooftop elevator motor penthouse cap & steel hoist cables
+    const motorCap = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.45, 3.2), trimMat);
+    motorCap.position.set(0, shaftH + 0.15, 0);
+    shaftGroup.add(motorCap);
+    [-0.45, 0.45].forEach((cx) => {
+      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, shaftH, 6), darkSteelMat);
+      cable.position.set(cx, shaftH / 2, -0.35);
+      shaftGroup.add(cable);
+    });
+
+    // Illuminated amber Call Panel & glowing ELEVATOR header at every floor stop
+    const btnGlowMat = new THREE.MeshBasicMaterial({ color: '#fbbf24' });
+    for (const fl of floors) {
+      const callBox = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.52, 0.14), darkSteelMat);
+      callBox.position.set(-1.68, fl.y + 1.32, 1.52);
+      const callLight = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.16), btnGlowMat);
+      callLight.position.set(-1.68, fl.y + 1.35, 1.54);
+      const archHeader = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.28, 0.22), trimMat);
+      archHeader.position.set(0, fl.y + 2.75, 1.48);
+      const indicatorStrip = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.1, 0.25), btnGlowMat);
+      indicatorStrip.position.set(0, fl.y + 2.75, 1.49);
+      shaftGroup.add(callBox, callLight, archHeader, indicatorStrip);
+    }
+    group.add(shaftGroup);
+
+    // 2. Animated 3D Elevator Cab (brushed-steel floor, glass walls, sliding doors, warm ceiling light)
+    const cabGroup = new THREE.Group();
+    cabGroup.position.set(worldEx, floors[0].y, worldEz);
+
+    const cabDeck = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.16, 2.74), darkSteelMat);
+    cabDeck.position.y = 0.08;
+    const cabCeiling = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.14, 2.74), darkSteelMat);
+    cabCeiling.position.y = 2.66;
+    const cabLamp = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.06, 1.5),
+      new THREE.MeshBasicMaterial({ color: '#fef3c7' })
+    );
+    cabLamp.position.y = 2.57;
+    const cabBack = new THREE.Mesh(new THREE.BoxGeometry(2.68, 2.5, 0.1), concreteMat);
+    cabBack.position.set(0, 1.35, -1.32);
+    const cabLeft = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.5, 2.68), glassTransomMat);
+    cabLeft.position.set(-1.32, 1.35, 0);
+    const cabRight = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.5, 2.68), glassTransomMat);
+    cabRight.position.set(1.32, 1.35, 0);
+    const handrail = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.07, 0.07), trimMat);
+    handrail.position.set(0, 1.05, -1.2);
+
+    const doorMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      metalness: 0.65,
+      roughness: 0.25,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const doorLeft = new THREE.Mesh(new THREE.BoxGeometry(1.28, 2.48, 0.08), doorMat);
+    doorLeft.position.set(-1.26, 1.34, 1.34); // starts open
+    const doorRight = new THREE.Mesh(new THREE.BoxGeometry(1.28, 2.48, 0.08), doorMat);
+    doorRight.position.set(1.26, 1.34, 1.34);
+
+    cabGroup.add(cabDeck, cabCeiling, cabLamp, cabBack, cabLeft, cabRight, handrail, doorLeft, doorRight);
+    this.scene.add(cabGroup);
+
+    this.elevators.push({
+      id: `elev_${lm.id}`,
+      landmarkId: lm.id,
+      buildingName: lm.name,
+      x: worldEx,
+      z: worldEz,
+      floors,
+      currentFloorIdx: 0,
+      targetFloorIdx: 0,
+      currentY: floors[0].y,
+      moving: false,
+      passengerRiding: false,
+      doorOpen01: 1,
+      cabGroup,
+      doorLeft,
+      doorRight,
+    });
+
+    // 3. Walkable Mid Sky-Office Floor (for 30m+ Skyscrapers)
+    if (hasMidFloor) {
+      const midFloorSlab = new THREE.Mesh(
+        new THREE.BoxGeometry(lm.width - 1.1, 0.26, lm.depth - 1.1),
+        floorMat
+      );
+      midFloorSlab.position.set(0, midY, 0);
+      midFloorSlab.receiveShadow = true;
+      group.add(midFloorSlab);
+
+      // Office workstations & glowing monitors on the elevated Sky Office floor
+      const deskMat = new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.68 });
+      [
+        [-lm.width * 0.24, -lm.depth * 0.16],
+        [-lm.width * 0.24, lm.depth * 0.18],
+        [lm.width * 0.02, lm.depth * 0.18],
+      ].forEach(([dx, dz]) => {
+        const d = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.85, 1.15), deskMat);
+        d.position.set(dx, midY + 0.56, dz);
+        group.add(d);
+      });
+
+      this.floorPlatforms.push({
+        minX: lm.x - lm.width / 2 + 0.5,
+        maxX: lm.x + lm.width / 2 - 0.5,
+        minZ: lm.z - lm.depth / 2 + 0.5,
+        maxZ: lm.z + lm.depth / 2 - 0.5,
+        y: midY + 0.18,
+      });
+
+      // Spawn 2 high-tier loot crates on the Sky Office floor
+      this.spawnLootAtLandmark(lm, 2, midY + 0.2);
+    }
+
+    // 4. Walkable Rooftop Observation Deck + Safety Parapet Rails + Helipad Marking
+    this.floorPlatforms.push({
+      minX: lm.x - lm.width / 2 + 0.2,
+      maxX: lm.x + lm.width / 2 - 0.2,
+      minZ: lm.z - lm.depth / 2 + 0.2,
+      maxZ: lm.z + lm.depth / 2 - 0.2,
+      y: roofY,
+    });
+
+    const parapetH = 0.92;
+    const pThick = 0.45;
+    const gapW = 4.2; // Open scenic rooftop ledge gap so players can look over or fall off!
+    const southSegW = Math.max(1.2, (lm.width - gapW) / 2);
+    const pNorth = new THREE.Mesh(new THREE.BoxGeometry(lm.width + 0.4, parapetH, pThick), concreteMat);
+    pNorth.position.set(0, roofY + parapetH / 2, -lm.depth / 2);
+    const pSouthL = new THREE.Mesh(new THREE.BoxGeometry(southSegW, parapetH, pThick), concreteMat);
+    pSouthL.position.set(-lm.width / 2 + southSegW / 2, roofY + parapetH / 2, lm.depth / 2);
+    const pSouthR = new THREE.Mesh(new THREE.BoxGeometry(southSegW, parapetH, pThick), concreteMat);
+    pSouthR.position.set(lm.width / 2 - southSegW / 2, roofY + parapetH / 2, lm.depth / 2);
+    const pWest = new THREE.Mesh(new THREE.BoxGeometry(pThick, parapetH, lm.depth + 0.4), concreteMat);
+    pWest.position.set(-lm.width / 2, roofY + parapetH / 2, 0);
+    const pEast = new THREE.Mesh(new THREE.BoxGeometry(pThick, parapetH, lm.depth + 0.4), concreteMat);
+    pEast.position.set(lm.width / 2, roofY + parapetH / 2, 0);
+    group.add(pNorth, pSouthL, pSouthR, pWest, pEast);
+
+    // Waist-high rooftop parapets (jumpable AND with open front lookout gap — falling off a tall building is fatal!)
+    this.colliders.push(
+      { minX: lm.x - lm.width / 2, maxX: lm.x + lm.width / 2, minZ: lm.z - lm.depth / 2 - 0.25, maxZ: lm.z - lm.depth / 2 + 0.45, minY: roofY - 0.2, maxY: roofY + parapetH },
+      { minX: lm.x - lm.width / 2, maxX: lm.x - gapW / 2, minZ: lm.z + lm.depth / 2 - 0.45, maxZ: lm.z + lm.depth / 2 + 0.25, minY: roofY - 0.2, maxY: roofY + parapetH },
+      { minX: lm.x + gapW / 2, maxX: lm.x + lm.width / 2, minZ: lm.z + lm.depth / 2 - 0.45, maxZ: lm.z + lm.depth / 2 + 0.25, minY: roofY - 0.2, maxY: roofY + parapetH },
+      { minX: lm.x - lm.width / 2 - 0.25, maxX: lm.x - lm.width / 2 + 0.45, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, minY: roofY - 0.2, maxY: roofY + parapetH },
+      { minX: lm.x + lm.width / 2 - 0.45, maxX: lm.x + lm.width / 2 + 0.25, minZ: lm.z - lm.depth / 2, maxZ: lm.z + lm.depth / 2, minY: roofY - 0.2, maxY: roofY + parapetH }
+    );
+
+    // Painted Rooftop Helipad Ring + "H" on tall towers & Hospital
+    if (lm.kind === 'office' || lm.kind === 'hospital') {
+      const heliRing = new THREE.Mesh(
+        new THREE.RingGeometry(3.4, 4.0, 24),
+        new THREE.MeshBasicMaterial({
+          color: '#fbbf24',
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        })
+      );
+      heliRing.rotation.x = -Math.PI / 2;
+      heliRing.position.set(-lm.width * 0.08, roofY + 0.04, lm.depth * 0.12);
+      group.add(heliRing);
+    }
+
+    // Spawn 2 high-value Rooftop Supply Crates as a reward for riding up!
+    this.spawnLootAtLandmark(lm, 2, roofY + 0.04);
+  }
+
+  private spawnLootAtLandmark(lm: (typeof LANDMARKS)[number], count: number, elevationY = 0.14) {
     const colorMap: Record<string, string> = {
       medical: '#14b8a6',
       commercial: '#22c55e',
@@ -1837,10 +3061,10 @@ export class ApocalypseEngine {
     const accent = colorMap[lm.district] || '#f59e0b';
 
     for (let i = 0; i < count; i++) {
-      const lx = lm.x + (Math.random() - 0.5) * (lm.width * 0.55);
-      const lz = lm.z + (Math.random() - 0.5) * (lm.depth * 0.45);
+      const lx = lm.x + (Math.random() - 0.5) * (lm.width * 0.5);
+      const lz = lm.z + (Math.random() - 0.5) * (lm.depth * 0.42);
       const mesh = createLootCrateModel(accent);
-      mesh.position.set(lx, 0.14, lz);
+      mesh.position.set(lx, elevationY, lz);
       mesh.rotation.y = Math.random() * Math.PI * 2;
       this.scene.add(mesh);
 
@@ -1856,9 +3080,10 @@ export class ApocalypseEngine {
       }
 
       this.lootNodes.push({
-        id: `loot_${lm.id}_${i}`,
+        id: `loot_${lm.id}_${Math.round(elevationY)}_${i}`,
         landmarkId: lm.id,
         x: lx,
+        y: elevationY,
         z: lz,
         itemIds: picks,
         collected: false,
@@ -1869,11 +3094,19 @@ export class ApocalypseEngine {
 
   private spawnInitialVehicles() {
     const presets: { id: string; type: VehicleType; name: string; x: number; z: number; rotY: number; maxSpeed: number }[] = [
-      { id: 'veh_pickup', type: 'pickup', name: 'Frontier Pickup Truck', x: -45, z: 54, rotY: Math.PI / 2, maxSpeed: 23 },
-      { id: 'veh_sedan', type: 'sedan', name: 'Civic City Sedan', x: -24, z: -24, rotY: 0, maxSpeed: 26 },
-      { id: 'veh_van', type: 'van', name: 'Logistics Cargo Van', x: 16, z: 70, rotY: -Math.PI / 2, maxSpeed: 20 },
-      { id: 'veh_offroad', type: 'offroad', name: 'Ridge 4x4 Off-Roader', x: 52, z: -52, rotY: Math.PI, maxSpeed: 25 },
-      { id: 'veh_ambulance', type: 'emergency', name: 'St. Mercy Emergency Unit', x: 88, z: -76, rotY: 0, maxSpeed: 24 },
+      // Mission-Ready Survival Fleet parked in Outpost Haven Carport Bay!
+      { id: 'veh_raptor_base', type: 'raptor', name: 'Ford F-150 Raptor 4x4', x: -43, z: 54, rotY: Math.PI / 2, maxSpeed: 46 },
+      { id: 'veh_suv_base', type: 'suv', name: 'Range Tactical SUV', x: -43, z: 62, rotY: Math.PI / 2, maxSpeed: 45 },
+      { id: 'veh_muscle_base', type: 'muscle', name: 'Charger GT Interceptor', x: -43, z: 70, rotY: Math.PI / 2, maxSpeed: 52 },
+      // Citywide Real-Life Vehicles
+      { id: 'veh_sedan', type: 'sedan', name: 'Executive City Sedan', x: -24, z: -24, rotY: 0, maxSpeed: 46 },
+      { id: 'veh_pickup', type: 'pickup', name: 'Frontier Crew Pickup', x: -64, z: 22, rotY: Math.PI / 2, maxSpeed: 42 },
+      { id: 'veh_van', type: 'van', name: 'Armored Cargo Van', x: 16, z: 70, rotY: -Math.PI / 2, maxSpeed: 39 },
+      { id: 'veh_offroad', type: 'offroad', name: 'Defender 4x4 Off-Roader', x: 52, z: -52, rotY: Math.PI, maxSpeed: 44 },
+      { id: 'veh_raptor_dealer', type: 'raptor', name: 'Ford F-150 Raptor Desert Ed.', x: 64, z: 46, rotY: Math.PI, maxSpeed: 47 },
+      { id: 'veh_police', type: 'police', name: 'Police Interceptor Cruiser', x: 24, z: -58, rotY: Math.PI / 2, maxSpeed: 50 },
+      { id: 'veh_ambulance', type: 'emergency', name: 'St. Mercy Paramedic Unit', x: 88, z: -76, rotY: 0, maxSpeed: 44 },
+      { id: 'veh_suv_station', type: 'suv', name: 'Union Station SUV', x: 2, z: 108, rotY: Math.PI / 2, maxSpeed: 45 },
     ];
 
     for (const p of presets) {
@@ -1891,7 +3124,7 @@ export class ApocalypseEngine {
         rotY: p.rotY,
         speed: 0,
         maxSpeed: p.maxSpeed,
-        fuel: 85,
+        fuel: 95,
         maxFuel: 100,
         durability: 100,
         maxDurability: 100,
@@ -1936,6 +3169,10 @@ export class ApocalypseEngine {
     for (const rz of roadZs) {
       if (Math.abs(z - rz) < 8 + margin) return true;
     }
+    // Keep East-West Double-Track Railway Corridor clear
+    if (z >= 131 - margin && z <= 150 + margin) return true;
+    // Keep Outpost Haven compound + East Mission Vehicle Carport Bay clear
+    if (x >= -75 - margin && x <= -35 + margin && z >= 46 - margin && z <= 75 + margin) return true;
     for (const lm of LANDMARKS) {
       if (
         Math.abs(x - lm.x) < lm.width / 2 + margin &&
@@ -2665,6 +3902,9 @@ export class ApocalypseEngine {
     this.inMultiplayerRoom = inRoom;
     this.localPlayerId = playerId;
     if (!inRoom) {
+      if (this.playerTurned) {
+        this.respawnFromTurned();
+      }
       this.pendingVehicleEnterId = null;
       this.autoHordeTriggerTimer = 0;
       for (const v of this.vehicles) {
@@ -2901,6 +4141,47 @@ export class ApocalypseEngine {
     if (!this.activeVehicle) return;
     gameAudio.unlock();
     gameAudio.playVehicleHorn();
+    // Honking calls any nearby alive squadmates right into open seats in your getaway car!
+    if (!this.inMultiplayerRoom) {
+      this.boardNearbyCrewIntoVehicle(this.activeVehicle, 28);
+    }
+  }
+
+  private boardNearbyCrewIntoVehicle(veh: VehicleEntity, maxDist: number) {
+    const seatCap = veh.rig.passengerSeats.length;
+    const usedSeats = new Set<number>();
+    for (const c of this.crew) {
+      if (c.alive && c.inVehicleId === veh.id && c.seatIndex >= 0) {
+        usedSeats.add(c.seatIndex);
+      }
+    }
+    if (usedSeats.size >= seatCap) return;
+
+    const candidates = this.crew
+      .filter((c) => c.alive && !c.inVehicleId && Math.hypot(c.x - veh.x, c.z - veh.z) <= maxDist)
+      .sort(
+        (a, b) =>
+          Math.hypot(a.x - veh.x, a.z - veh.z) - Math.hypot(b.x - veh.x, b.z - veh.z)
+      );
+
+    for (const c of candidates) {
+      let openSeat = -1;
+      for (let s = 0; s < seatCap; s++) {
+        if (!usedSeats.has(s)) {
+          openSeat = s;
+          break;
+        }
+      }
+      if (openSeat === -1) break;
+      usedSeats.add(openSeat);
+      c.inVehicleId = veh.id;
+      c.seatIndex = openSeat;
+      c.watchtowerIndex = -1;
+      const def = CHARACTERS.find((ch) => ch.id === c.id);
+      if (def && !veh.passengers.includes(def.name)) {
+        veh.passengers.push(def.name);
+      }
+    }
   }
 
   public applyShelterUpgrades(upgrades: Record<string, number>) {
@@ -3030,6 +4311,7 @@ export class ApocalypseEngine {
   }
 
   public healPlayer(hpAmt: number, foodAmt = 0, waterAmt = 0, slowInf = 0, cure = false) {
+    if (this.playerTurned) return;
     this.playerHp = Math.min(this.playerMaxHp, this.playerHp + hpAmt);
     this.hunger = Math.min(100, this.hunger + foodAmt);
     this.thirst = Math.min(100, this.thirst + waterAmt);
@@ -3039,6 +4321,94 @@ export class ApocalypseEngine {
     if (cure) {
       this.playerInfected = false;
       this.playerInfectionTimer = 0;
+    }
+  }
+
+  /** Called when multiplayer teammates find & eliminate this player's turned zombie body (or solo auto-respawn) */
+  public respawnFromTurned(killerName?: string) {
+    const wasTurned = this.playerTurned;
+    this.playerTurned = false;
+    this.playerInfected = false;
+    this.playerInfectionTimer = 0;
+    this.soloTurnedRespawnTimer = 0;
+    this.biteBloodAlpha = 0;
+    this.playerHp = this.playerMaxHp;
+    this.playerX = -60;
+    this.playerY = 0;
+    this.playerZ = 62.5;
+    this.playerVelY = 0;
+    this.playerFallPeakY = 0;
+    if (this.activeVehicle) {
+      this.dismountVehicleLocal(true);
+    }
+    this.rebuildPlayerModel();
+    if (wasTurned) {
+      this.callbacks.onDialogue(
+        'swisha',
+        killerName
+          ? `${killerName} put down your turned body! You respawned cured back at Outpost Haven.`
+          : 'You succumbed to the virus and respawned cured back at Outpost Haven Base.'
+      );
+    }
+  }
+
+  /** Transforms the uncured infected local player into a shambling zombie! */
+  private turnLocalPlayerIntoZombie() {
+    if (this.playerTurned) return;
+    this.playerTurned = true;
+    this.playerInfected = true;
+    this.playerInfectionTimer = 0;
+    this.playerHp = 0;
+    this.biteBloodAlpha = 1.0;
+    this.cameraShake = Math.max(this.cameraShake, 0.72);
+    this.reloading = false;
+    this.mouseDown = false;
+    this.isAiming = false;
+    this.turnedGrowlTimer = 2.4;
+
+    if (this.activeVehicle) {
+      this.dismountVehicleLocal(true);
+    }
+
+    gameAudio.playTurnedTransformScream();
+    this.spawnBloodSpray(this.playerX, this.playerY + 1.25, this.playerZ, 20);
+
+    // Swap local visual rig to a feral Zombie rig so the player literally sees their turned body!
+    if (this.playerRig) {
+      this.scene.remove(this.playerRig.root);
+    }
+    const zRig = createZombieModel('fast', this.getModelMaps());
+    if (zRig.statusHalo) {
+      const mat = zRig.statusHalo.material as THREE.MeshBasicMaterial;
+      mat.color.set('#ef4444');
+      mat.opacity = 0.92;
+    }
+    zRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+    zRig.root.rotation.y = this.playerRotY;
+    zRig.root.visible = true;
+    this.scene.add(zRig.root);
+    this.playerRig = zRig;
+    if (this.customPlayerGlb) {
+      this.customPlayerGlb.root.visible = false;
+    }
+    if (this.fpViewmodel) {
+      this.fpViewmodel.container.visible = false;
+    }
+    this.cameraMode = 'third_person';
+
+    if (this.inMultiplayerRoom) {
+      this.soloTurnedRespawnTimer = 0;
+      this.callbacks.onLocalTurned?.();
+      this.callbacks.onDialogue(
+        'vincent',
+        'You turned into a ZOMBIE! Your team must track you down and eliminate your turned body so you can respawn!'
+      );
+    } else {
+      this.soloTurnedRespawnTimer = 4.2;
+      this.callbacks.onDialogue(
+        'vincent',
+        'The infection took over — you turned into a zombie! Respawning back at Outpost Haven...'
+      );
     }
   }
 
@@ -3140,14 +4510,18 @@ export class ApocalypseEngine {
 
   public resetForNewStory() {
     this.clearTransientCombatVfx();
-    this.playerX = -56;
+    this.playerX = -60;
     this.playerY = 0;
-    this.playerZ = 56;
+    this.playerZ = 64;
     this.playerVelY = 0;
+    this.playerFallPeakY = 0;
     this.playerRotY = Math.PI;
     this.activeVehicle = null;
     this.playerInfected = false;
     this.playerInfectionTimer = 0;
+    this.playerTurned = false;
+    this.soloTurnedRespawnTimer = 0;
+    this.biteBloodAlpha = 0;
     this.hunger = 100;
     this.thirst = 100;
     this.kills = 0;
@@ -3265,23 +4639,15 @@ export class ApocalypseEngine {
     this.fpRigRoot.visible = false;
 
     if (boardAiCrew && !this.inMultiplayerRoom) {
-      // Single-player: board up to N closest alive AI crew members as passengers!
-      const seatCapacity = veh.rig.passengerSeats.length;
-      const candidates = this.crew
-        .filter((c) => c.alive && this.crewCommand !== 'stay' && this.crewCommand !== 'shelter')
-        .sort(
-          (a, b) =>
-            Math.hypot(a.x - veh.x, a.z - veh.z) - Math.hypot(b.x - veh.x, b.z - veh.z)
-        )
-        .slice(0, seatCapacity);
-
+      // Single-player escape: all alive nearby crew pile into ONE getaway car together (up to 5 passengers + driver = 6)!
       veh.passengers = [];
-      candidates.forEach((c, idx) => {
-        c.inVehicleId = veh.id;
-        c.seatIndex = idx;
-        const def = CHARACTERS.find((ch) => ch.id === c.id);
-        if (def) veh.passengers.push(def.name);
-      });
+      for (const c of this.crew) {
+        if (c.inVehicleId === veh.id) {
+          c.inVehicleId = null;
+          c.seatIndex = -1;
+        }
+      }
+      this.boardNearbyCrewIntoVehicle(veh, 120);
     }
 
     this.syncVehicleInteriorVisibility();
@@ -3294,9 +4660,13 @@ export class ApocalypseEngine {
   private dismountVehicleLocal(notifyRemote: boolean) {
     if (!this.activeVehicle) return;
     const v = this.activeVehicle;
-    const exitSide = this.localSeatIndex === 0 ? 2.5 : -2.5;
-    this.playerX = v.x + Math.cos(v.rotY) * exitSide;
-    this.playerZ = v.z - Math.sin(v.rotY) * exitSide;
+    const exitSide = this.localSeatIndex === 0 ? 2.65 : -2.65;
+    const rawEx = v.x + Math.cos(v.rotY) * exitSide;
+    const rawEz = v.z - Math.sin(v.rotY) * exitSide;
+    const [safeEx, safeEz] = this.resolveCollision(rawEx, rawEz, 0.55, 0, true, v.id);
+    this.playerX = safeEx;
+    this.playerZ = safeEz;
+    this.playerFallPeakY = 0;
     if (!this.inMultiplayerRoom || this.localSeatIndex === 0) {
       v.speed = 0;
       v.handbrake = false;
@@ -3324,7 +4694,15 @@ export class ApocalypseEngine {
     this.activeVehicle = null;
     this.localSeatIndex = -1;
     this.pendingVehicleEnterId = null;
-    this.vehicleControlInput = { throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false };
+    this.vehicleControlInput = {
+      throttle: 0,
+      brake: 0,
+      reverse: 0,
+      steer: 0,
+      handbrake: false,
+      fireTurret: false,
+    };
+    if (v.rig.turretFlash) v.rig.turretFlash.visible = false;
     this.syncVehicleInteriorVisibility();
     gameAudio.updateVehicleEngine(false, 0);
     gameAudio.playDoorClose();
@@ -3339,7 +4717,7 @@ export class ApocalypseEngine {
   }
 
   public triggerInteract() {
-    if (this.mode !== 'playing') return;
+    if (this.mode !== 'playing' || this.playerTurned) return;
     gameAudio.unlock();
 
     if (this.activeVehicle) {
@@ -3419,12 +4797,54 @@ export class ApocalypseEngine {
       this.callbacks.onOpenShelter();
     } else if (prompt.kind === 'shelter_repair') {
       this.repairShelter(false);
+    } else if (prompt.kind === 'water_station') {
+      this.thirst = 100;
+      this.playerStamina = this.playerMaxStamina;
+      this.playerHp = Math.min(this.playerMaxHp, this.playerHp + 12);
+      gameAudio.playEatDrink();
+      this.callbacks.onDialogue(
+        this.selectedCharId,
+        'Clean filtered water from the shelter tanks—hydration restored to 100%.'
+      );
     } else if (prompt.kind === 'hospital_lab') {
       gameAudio.playMissionComplete();
       this.callbacks.onSynthesizeAntidote();
     } else if (prompt.kind === 'crew_cure') {
       gameAudio.playHealMedkit();
       this.callbacks.onCureCrewMember(prompt.id);
+    } else if (prompt.kind === 'elevator') {
+      const el = this.elevators.find((e) => e.id === prompt.id);
+      if (el && !el.moving) {
+        // Find which floor the player is currently standing on
+        let playerFloorIdx = 0;
+        let bestDy = Infinity;
+        el.floors.forEach((f, idx) => {
+          const dy = Math.abs(f.y - this.playerY);
+          if (dy < bestDy) {
+            bestDy = dy;
+            playerFloorIdx = idx;
+          }
+        });
+
+        if (el.currentFloorIdx !== playerFloorIdx) {
+          // Summon elevator cab to the player's current floor
+          el.targetFloorIdx = playerFloorIdx;
+          el.moving = true;
+          el.passengerRiding = false;
+          gameAudio.playElevatorMove();
+        } else {
+          // Step into cab and ride smoothly to the next floor stop!
+          const nextIdx = (el.currentFloorIdx + 1) % el.floors.length;
+          el.targetFloorIdx = nextIdx;
+          el.moving = true;
+          el.passengerRiding = true;
+          this.playerX = el.x;
+          this.playerZ = el.z;
+          this.playerY = el.currentY + 0.14;
+          this.playerVelY = 0;
+          gameAudio.playElevatorMove();
+        }
+      }
     }
   }
 
@@ -3450,7 +4870,7 @@ export class ApocalypseEngine {
 
   public throwGrenade(skipConsume = false) {
     const isDriverLocked = this.activeVehicle && (!this.inMultiplayerRoom || this.localSeatIndex === 0);
-    if (this.mode !== 'playing' || isDriverLocked || this.grenadeThrowAnimTimer > 0) return;
+    if (this.mode !== 'playing' || this.playerTurned || isDriverLocked || this.grenadeThrowAnimTimer > 0) return;
     if (!skipConsume && this.callbacks.onUseGrenade && !this.callbacks.onUseGrenade()) return;
 
     gameAudio.unlock();
@@ -3500,7 +4920,8 @@ export class ApocalypseEngine {
       this.isCrouching = false;
       return;
     }
-    if (this.playerY <= 0.05 && this.playerStamina >= 12) {
+    const groundY = this.getGroundHeightAt(this.playerX, this.playerZ, this.playerY);
+    if (this.playerY <= groundY + 0.08 && this.playerStamina >= 12) {
       this.playerVelY = 7.4;
       this.playerStamina -= 12;
       gameAudio.playJump();
@@ -3592,9 +5013,17 @@ export class ApocalypseEngine {
 
   public applyTouchLookDelta(dx: number, dy: number) {
     const aimMult = this.isAiming ? this.settings.aimSensitivity : 1.0;
-    const sens = 0.0055 * this.settings.sensitivity * aimMult;
-    this.camYaw -= dx * sens;
-    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, -0.45, 1.05);
+    const sens = 0.0058 * this.settings.sensitivity * aimMult;
+    const dYaw = dx * sens;
+    const dPitch = dy * sens;
+    this.camYaw -= dYaw;
+    this.camPitch = THREE.MathUtils.clamp(this.camPitch + dPitch, -0.55, 1.12);
+    // Drive immediate directional gun-point sway toward finger movement
+    this.aimSwayYaw = THREE.MathUtils.clamp(this.aimSwayYaw + dYaw * 1.4, -0.24, 0.24);
+    this.aimSwayPitch = THREE.MathUtils.clamp(this.aimSwayPitch + dPitch * 1.4, -0.22, 0.22);
+    if (this.mouseDown || this.isAiming || this.aimHoldTimer > 0) {
+      this.aimHoldTimer = Math.max(this.aimHoldTimer, 0.55);
+    }
   }
 
   public toggleFlashlight(): boolean {
@@ -3625,11 +5054,22 @@ export class ApocalypseEngine {
     const activeIds = new Set<string>();
     for (const r of remotes) {
       activeIds.add(r.id);
+      const isTurned = Boolean(r.turned);
       let vis = this.remoteVisuals.get(r.id);
-      if (!vis || vis.characterId !== r.characterId) {
+      if (!vis || vis.characterId !== r.characterId || vis.turned !== isTurned) {
         if (vis) this.scene.remove(vis.rig.root);
-        const def = CHARACTERS.find((c) => c.id === r.characterId) || CHARACTERS[0];
-        const rig = createCharacterModel(def, r.customization, this.getModelMaps());
+        let rig: ArticulatedHumanRig;
+        if (isTurned) {
+          rig = createZombieModel('fast', this.getModelMaps());
+          if (rig.statusHalo) {
+            const mat = rig.statusHalo.material as THREE.MeshBasicMaterial;
+            mat.color.set('#ef4444');
+            mat.opacity = 0.95;
+          }
+        } else {
+          const def = CHARACTERS.find((c) => c.id === r.characterId) || CHARACTERS[0];
+          rig = createCharacterModel(def, r.customization, this.getModelMaps());
+        }
         rig.root.position.set(r.x, 0, r.z);
         this.scene.add(rig.root);
         vis = {
@@ -3640,11 +5080,15 @@ export class ApocalypseEngine {
           targetX: r.x,
           targetZ: r.z,
           targetRotY: r.rotY,
-          curX: r.x,
-          curZ: r.z,
-          curRotY: r.rotY,
-          inVehicleId: r.inVehicleId || null,
-          seatIndex: r.seatIndex ?? -1,
+          curX: vis ? vis.curX : r.x,
+          curZ: vis ? vis.curZ : r.z,
+          curRotY: vis ? vis.curRotY : r.rotY,
+          inVehicleId: isTurned ? null : r.inVehicleId || null,
+          seatIndex: isTurned ? -1 : r.seatIndex ?? -1,
+          turned: isTurned,
+          turnedHp: r.turnedHp ?? (isTurned ? 220 : 0),
+          turnedMaxHp: r.turnedMaxHp ?? 220,
+          animPhase: vis ? vis.animPhase : Math.random() * 6,
         };
         this.remoteVisuals.set(r.id, vis);
       } else {
@@ -3652,8 +5096,10 @@ export class ApocalypseEngine {
         vis.targetX = r.x;
         vis.targetZ = r.z;
         vis.targetRotY = r.rotY;
-        vis.inVehicleId = r.inVehicleId || null;
-        vis.seatIndex = r.seatIndex ?? -1;
+        vis.inVehicleId = isTurned ? null : r.inVehicleId || null;
+        vis.seatIndex = isTurned ? -1 : r.seatIndex ?? -1;
+        vis.turnedHp = r.turnedHp ?? vis.turnedHp;
+        vis.turnedMaxHp = r.turnedMaxHp ?? vis.turnedMaxHp;
       }
     }
 
@@ -3722,8 +5168,9 @@ export class ApocalypseEngine {
       const rig = createCharacterModel(def, custom, this.getModelMaps());
       equipWeaponOnRig(rig, def.signatureWeapon || 'assault', 'matte_black', 1);
       const angle = (idx / others.length) * Math.PI * 2;
-      const sx = -58 + Math.cos(angle) * (5.5 + (idx % 3) * 2.4);
-      const sz = 58 + Math.sin(angle) * (5.5 + (idx % 3) * 2.4);
+      const rawSx = -60 + Math.cos(angle) * (4.2 + (idx % 2) * 2.2);
+      const rawSz = 64 + Math.sin(angle) * (3.2 + (idx % 2) * 1.6);
+      const [sx, sz] = this.resolveCollision(rawSx, rawSz, 0.65, 0, true);
       rig.root.position.set(sx, 0, sz);
       this.scene.add(rig.root);
 
@@ -3768,6 +5215,7 @@ export class ApocalypseEngine {
     this.shelterAlarmLights = [];
     this.shelterWatchtowerPositions = [];
     this.shelterGatePanel = null;
+    this.shelterColliders = [];
 
     const sx = -60;
     const sz = 60;
@@ -3802,70 +5250,185 @@ export class ApocalypseEngine {
       this.shelterAreas.storageHp = Math.min(this.shelterAreas.storageMaxHp, this.shelterAreas.storageHp + (this.shelterAreas.storageMaxHp - prevStoreMax));
     }
 
-    // 1. REINFORCED WALLS (baseline timber barricade at lvl 0, steel fortified walls + buttresses at lvl 1-3)
-    const wallH = wallLvl > 0 ? 2.2 + wallLvl * 0.65 : 1.45;
+    // 1. FORTIFIED HEAVY STEEL PERIMETER WALLS (Always fortified right from start; upgrades add height & armor!)
+    const wallH = 2.65 + wallLvl * 0.52;
     const wallMat = new THREE.MeshStandardMaterial({
-      color: wallLvl >= 3 ? '#3b4859' : wallLvl >= 2 ? '#525f70' : wallLvl === 1 ? '#645444' : '#574636',
+      color: wallLvl >= 3 ? '#2c3747' : wallLvl >= 2 ? '#364354' : '#3d4959',
       map: this.textures.metalCorrugated,
-      roughness: wallLvl >= 2 ? 0.58 : 0.82,
-      metalness: wallLvl >= 2 ? 0.55 : 0.14,
+      roughness: 0.48,
+      metalness: 0.68,
     });
-    const back = new THREE.Mesh(new THREE.BoxGeometry(24, wallH, 0.55), wallMat);
-    back.position.set(sx, wallH / 2, sz - 11);
-    const left = new THREE.Mesh(new THREE.BoxGeometry(0.55, wallH, 22), wallMat);
-    left.position.set(sx - 12, wallH / 2, sz);
-    const right = new THREE.Mesh(new THREE.BoxGeometry(0.55, wallH, 22), wallMat);
-    right.position.set(sx + 12, wallH / 2, sz);
-    const frontL = new THREE.Mesh(new THREE.BoxGeometry(8.5, wallH, 0.55), wallMat);
-    frontL.position.set(sx - 7.75, wallH / 2, sz + 11);
-    const frontR = new THREE.Mesh(new THREE.BoxGeometry(8.5, wallH, 0.55), wallMat);
-    frontR.position.set(sx + 7.75, wallH / 2, sz + 11);
-    this.shelterGroup.add(back, left, right, frontL, frontR);
+    const steelTrimMat = new THREE.MeshStandardMaterial({
+      color: '#1e293b',
+      roughness: 0.42,
+      metalness: 0.78,
+    });
+    const concreteButtressMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.78,
+      metalness: 0.25,
+    });
+    const razorWireMat = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      roughness: 0.28,
+      metalness: 0.88,
+    });
+    const hazardMat = new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      roughness: 0.42,
+      metalness: 0.45,
+    });
 
-    if (wallLvl >= 2) {
-      // Concrete support buttresses & razor wire top rail
-      const pillarMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.72, metalness: 0.35 });
-      const wireMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.3, metalness: 0.85 });
-      for (const px of [sx - 12, sx - 6, sx, sx + 6, sx + 12]) {
-        const pN = new THREE.Mesh(new THREE.BoxGeometry(0.85, wallH + 0.35, 0.9), pillarMat);
-        pN.position.set(px, (wallH + 0.35) / 2, sz - 11);
-        this.shelterGroup.add(pN);
-      }
-      const topWire = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 24, 6), wireMat);
-      topWire.rotation.z = Math.PI / 2;
-      topWire.position.set(sx, wallH + 0.22, sz - 11);
-      this.shelterGroup.add(topWire);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(24, wallH, 0.62), wallMat);
+    back.position.set(sx, wallH / 2, sz - 11);
+    back.castShadow = true;
+    back.receiveShadow = true;
+    const left = new THREE.Mesh(new THREE.BoxGeometry(0.62, wallH, 22), wallMat);
+    left.position.set(sx - 12, wallH / 2, sz);
+    left.castShadow = true;
+    left.receiveShadow = true;
+    // Split East wall for direct armored walkway to the Mission Vehicle Carport Bay (z = 59.5..64.5)
+    const rightN = new THREE.Mesh(new THREE.BoxGeometry(0.62, wallH, 10.5), wallMat);
+    rightN.position.set(sx + 12, wallH / 2, sz - 5.75);
+    rightN.castShadow = true;
+    const rightS = new THREE.Mesh(new THREE.BoxGeometry(0.62, wallH, 6.5), wallMat);
+    rightS.position.set(sx + 12, wallH / 2, sz + 7.75);
+    rightS.castShadow = true;
+    const frontL = new THREE.Mesh(new THREE.BoxGeometry(8.5, wallH, 0.62), wallMat);
+    frontL.position.set(sx - 7.75, wallH / 2, sz + 11);
+    frontL.castShadow = true;
+    const frontR = new THREE.Mesh(new THREE.BoxGeometry(8.5, wallH, 0.62), wallMat);
+    frontR.position.set(sx + 7.75, wallH / 2, sz + 11);
+    frontR.castShadow = true;
+    this.shelterGroup.add(back, left, rightN, rightS, frontL, frontR);
+
+    // Solid physics colliders for every perimeter wall segment (no walking or driving through walls!)
+    this.shelterColliders.push(
+      { minX: sx - 12.25, maxX: sx + 12.25, minZ: sz - 11.45, maxZ: sz - 10.55, minY: 0, maxY: wallH + 0.6 },
+      { minX: sx - 12.45, maxX: sx - 11.55, minZ: sz - 11.25, maxZ: sz + 11.25, minY: 0, maxY: wallH + 0.6 },
+      { minX: sx + 11.55, maxX: sx + 12.45, minZ: sz - 11.25, maxZ: sz - 0.5, minY: 0, maxY: wallH + 0.6 },
+      { minX: sx + 11.55, maxX: sx + 12.45, minZ: sz + 4.5, maxZ: sz + 11.25, minY: 0, maxY: wallH + 0.6 },
+      { minX: sx - 12.25, maxX: sx - 3.5, minZ: sz + 10.55, maxZ: sz + 11.45, minY: 0, maxY: wallH + 0.6 },
+      { minX: sx + 3.5, maxX: sx + 12.25, minZ: sz + 10.55, maxZ: sz + 11.45, minY: 0, maxY: wallH + 0.6 }
+    );
+
+    // Reinforced concrete & steel buttress pillars + top steel coping beam + razor-wire coils around the compound!
+    const pillarPositions: [number, number][] = [
+      [sx - 12, sz - 11],
+      [sx - 6, sz - 11],
+      [sx, sz - 11],
+      [sx + 6, sz - 11],
+      [sx + 12, sz - 11],
+      [sx - 12, sz - 4],
+      [sx - 12, sz + 4],
+      [sx - 12, sz + 11],
+      [sx + 12, sz - 4],
+      [sx + 12, sz + 11],
+      [sx - 8, sz + 11],
+      [sx + 8, sz + 11],
+    ];
+    for (const [px, pz] of pillarPositions) {
+      const buttress = new THREE.Mesh(
+        new THREE.BoxGeometry(0.92, wallH + 0.35, 0.92),
+        concreteButtressMat
+      );
+      buttress.position.set(px, (wallH + 0.35) / 2, pz);
+      this.shelterGroup.add(buttress);
     }
 
-    // 2. STRONGER GATES (South Main Gate + steel blast doors & crossbar)
+    // Razor-wire defensive rail along top of North, West, and Front steel walls
+    const wireN = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 24, 7), razorWireMat);
+    wireN.rotation.z = Math.PI / 2;
+    wireN.position.set(sx, wallH + 0.22, sz - 11);
+    const wireW = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 22, 7), razorWireMat);
+    wireW.rotation.x = Math.PI / 2;
+    wireW.position.set(sx - 12, wallH + 0.22, sz);
+    const wireFL = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 8.2, 7), razorWireMat);
+    wireFL.rotation.z = Math.PI / 2;
+    wireFL.position.set(sx - 7.8, wallH + 0.22, sz + 11);
+    const wireFR = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 8.2, 7), razorWireMat);
+    wireFR.rotation.z = Math.PI / 2;
+    wireFR.position.set(sx + 7.8, wallH + 0.22, sz + 11);
+    this.shelterGroup.add(wireN, wireW, wireFL, wireFR);
+
+    // 2. HEAVY REINFORCED STEEL GATES (South Main Blast Gate Gantry + East Carport Steel Gate!)
     const gateGroup = new THREE.Group();
     gateGroup.position.set(sx, 0, sz + 11);
     const gateMat = new THREE.MeshStandardMaterial({
-      color: doorLvl >= 2 ? '#334155' : doorLvl === 1 ? '#5c4b3b' : '#4a3d31',
+      color: doorLvl >= 2 ? '#1e293b' : '#283445',
       map: this.textures.metalCorrugated,
-      roughness: doorLvl >= 2 ? 0.42 : 0.78,
-      metalness: doorLvl >= 2 ? 0.72 : 0.2,
+      roughness: 0.36,
+      metalness: 0.84,
     });
-    const gateH = 2.0 + doorLvl * 0.55;
-    const gateDoor = new THREE.Mesh(new THREE.BoxGeometry(6.8, gateH, 0.35), gateMat);
-    gateDoor.position.set(0, gateH / 2, 0);
-    gateGroup.add(gateDoor);
+    const gateH = 3.05 + doorLvl * 0.45;
 
-    const barMat = new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.38, metalness: 0.72 });
-    if (doorLvl > 0) {
-      const crossbar = new THREE.Mesh(new THREE.BoxGeometry(7.0, 0.28, 0.5), barMat);
-      crossbar.position.set(0, gateH * 0.55, 0.08);
-      gateGroup.add(crossbar);
-      const arch = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.55, 0.75), barMat);
-      arch.position.set(sx, gateH + 0.7, sz + 11);
-      this.shelterGroup.add(arch);
-    }
+    // Massive Steel Gate Towers flanking the South Main Entrance
+    [-3.7, 3.7].forEach((gx) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.76, gateH + 1.15, 0.92), steelTrimMat);
+      post.position.set(gx, (gateH + 1.15) / 2, 0);
+      post.castShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.28, 0.96), hazardMat);
+      stripe.position.set(gx, 1.05, 0);
+      gateGroup.add(post, stripe);
+    });
+
+    // Twin Heavy Armored Steel Blast Gate Doors (swung open cleanly so players & vehicles pass freely!)
+    const buildSteelDoorLeaf = (side: -1 | 1) => {
+      const leaf = new THREE.Group();
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(2.85, gateH, 0.26), gateMat);
+      plate.castShadow = true;
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.18, 0.34), steelTrimMat);
+      topBar.position.y = gateH * 0.42;
+      const midBar = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.22, 0.34), steelTrimMat);
+      const botBar = new THREE.Mesh(new THREE.BoxGeometry(2.92, 0.18, 0.34), steelTrimMat);
+      botBar.position.y = -gateH * 0.42;
+      const hazStrip = new THREE.Mesh(new THREE.BoxGeometry(2.75, 0.16, 0.32), hazardMat);
+      hazStrip.position.y = -gateH * 0.22;
+      leaf.add(plate, topBar, midBar, botBar, hazStrip);
+      leaf.position.set(side * 3.45, gateH / 2, 1.35);
+      leaf.rotation.y = side < 0 ? 1.26 : -1.26;
+      return leaf;
+    };
+    gateGroup.add(buildSteelDoorLeaf(-1), buildSteelDoorLeaf(1));
+
+    // Overhead Steel Security Gantry Archway + Hazard Header Beam
+    const gantryBeam = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.62, 0.88), steelTrimMat);
+    gantryBeam.position.set(0, gateH + 0.95, 0);
+    gantryBeam.castShadow = true;
+    const gantryStripe = new THREE.Mesh(new THREE.BoxGeometry(7.8, 0.16, 0.92), hazardMat);
+    gantryStripe.position.set(0, gateH + 0.62, 0);
+    const gateSign = new THREE.Mesh(
+      new THREE.BoxGeometry(4.4, 0.38, 0.12),
+      new THREE.MeshStandardMaterial({
+        color: '#0f172a',
+        emissive: new THREE.Color('#f59e0b'),
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+      })
+    );
+    gateSign.position.set(0, gateH + 0.96, 0.46);
+    gateGroup.add(gantryBeam, gantryStripe, gateSign);
+
     if (this.shelterAreas.breachedDirections.includes('south')) {
-      gateGroup.rotation.y = 0.62;
-      gateGroup.rotation.z = 0.12;
+      gateGroup.rotation.y = 0.24;
     }
     this.shelterGatePanel = gateGroup;
     this.shelterGroup.add(gateGroup);
+
+    // Secondary Armored Steel Gate at East Carport Entrance (z = sz + 2.0)
+    const eastGateG = new THREE.Group();
+    eastGateG.position.set(sx + 12, 0, sz + 2.0);
+    [-2.55, 2.55].forEach((oz) => {
+      const ePost = new THREE.Mesh(new THREE.BoxGeometry(0.72, gateH + 0.7, 0.68), steelTrimMat);
+      ePost.position.set(0, (gateH + 0.7) / 2, oz);
+      eastGateG.add(ePost);
+    });
+    const eHeader = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.48, 5.7), steelTrimMat);
+    eHeader.position.set(0, gateH + 0.55, 0);
+    const eStripe = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.14, 5.4), hazardMat);
+    eStripe.position.set(0, gateH + 0.28, 0);
+    eastGateG.add(eHeader, eStripe);
+    this.shelterGroup.add(eastGateG);
 
     // 3. MEDICAL STATIONS (West Courtyard Field Clinic staffed by Samantha)
     const medGroup = new THREE.Group();
@@ -3960,40 +5523,96 @@ export class ApocalypseEngine {
       this.shelterAlarmLights.push({ beacon });
     });
 
-    // 7. WATCHTOWERS (Elevated corner guard platforms where crew snipers station during attacks!)
-    if (towerLvl > 0) {
+    // 7. FORTIFIED PERIMETER STEEL GUARD WATCHTOWERS (All 4 corners active right from start!)
+    {
       const wtCoords: [number, number][] = [
-        [sx - 10.2, sz + 8.8],
-        [sx + 10.2, sz + 8.8],
-        [sx - 10.2, sz - 8.8],
-        [sx + 10.2, sz - 8.8],
+        [sx - 10.4, sz + 9.2],
+        [sx + 10.4, sz + 9.2],
+        [sx - 10.4, sz - 9.2],
+        [sx + 10.4, sz - 9.2],
       ];
-      const legMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.65, roughness: 0.45 });
-      const deckMat = new THREE.MeshStandardMaterial({ color: '#6b4f35', roughness: 0.85 });
-      const towerCount = Math.min(4, towerLvl + 1);
-      wtCoords.slice(0, towerCount).forEach(([tx, tz]) => {
-        const deckH = 3.65;
-        const deck = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.24, 2.6), deckMat);
+      const legMat = new THREE.MeshStandardMaterial({ color: '#273447', metalness: 0.78, roughness: 0.38 });
+      const deckMat = new THREE.MeshStandardMaterial({
+        color: '#3c4858',
+        map: this.textures.metalCorrugated,
+        metalness: 0.62,
+        roughness: 0.55,
+      });
+      const canopyMat = new THREE.MeshStandardMaterial({ color: '#1f2937', metalness: 0.7, roughness: 0.44 });
+      const sandbagMat = new THREE.MeshStandardMaterial({ color: '#8a7a5d', roughness: 0.92, metalness: 0.04 });
+      const lampMat = new THREE.MeshStandardMaterial({
+        color: '#fef9c3',
+        emissive: new THREE.Color('#fde047'),
+        emissiveIntensity: 1.4,
+      });
+
+      const deckH = 4.35 + towerLvl * 0.35;
+      wtCoords.forEach(([tx, tz]) => {
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.26, 2.9), deckMat);
         deck.position.set(tx, deckH, tz);
+        deck.castShadow = true;
+        deck.receiveShadow = true;
         this.shelterGroup.add(deck);
-        // 4 corner steel stilts
-        for (const [ox, oz] of [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]]) {
-          const stilt = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, deckH, 6), legMat);
-          stilt.position.set(tx + ox, deckH / 2, tz + oz);
+
+        // 4 heavy steel corner legs + cross-bracing struts
+        for (const [ox, oz] of [[-1.25, -1.25], [1.25, -1.25], [-1.25, 1.25], [1.25, 1.25]]) {
+          const stilt = new THREE.Mesh(new THREE.BoxGeometry(0.22, deckH + 2.35, 0.22), legMat);
+          stilt.position.set(tx + ox, (deckH + 2.35) / 2, tz + oz);
+          stilt.castShadow = true;
           this.shelterGroup.add(stilt);
         }
-        // Waist-high protective parapet rail
-        const railN = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 0.12), legMat);
-        railN.position.set(tx, deckH + 0.52, tz - 1.24);
-        const railS = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 0.12), legMat);
-        railS.position.set(tx, deckH + 0.52, tz + 1.24);
-        const railW = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 2.6), legMat);
-        railW.position.set(tx - 1.24, deckH + 0.52, tz);
-        const railE = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 2.6), legMat);
-        railE.position.set(tx + 1.24, deckH + 0.52, tz);
-        this.shelterGroup.add(railN, railS, railW, railE);
 
-        this.shelterWatchtowerPositions.push(new THREE.Vector3(tx, deckH + 0.12, tz));
+        // Mid-height horizontal tie beams
+        const tieN = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.14), legMat);
+        tieN.position.set(tx, deckH * 0.52, tz - 1.25);
+        const tieS = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.14), legMat);
+        tieS.position.set(tx, deckH * 0.52, tz + 1.25);
+        const tieW = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 2.6), legMat);
+        tieW.position.set(tx - 1.25, deckH * 0.52, tz);
+        const tieE = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 2.6), legMat);
+        tieE.position.set(tx + 1.25, deckH * 0.52, tz);
+        this.shelterGroup.add(tieN, tieS, tieW, tieE);
+
+        // Armored waist-high steel parapet walls + sandbag rim
+        const railN = new THREE.Mesh(new THREE.BoxGeometry(2.85, 1.05, 0.16), deckMat);
+        railN.position.set(tx, deckH + 0.58, tz - 1.35);
+        const railS = new THREE.Mesh(new THREE.BoxGeometry(2.85, 1.05, 0.16), deckMat);
+        railS.position.set(tx, deckH + 0.58, tz + 1.35);
+        const railW = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.05, 2.85), deckMat);
+        railW.position.set(tx - 1.35, deckH + 0.58, tz);
+        const railE = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.05, 2.85), deckMat);
+        railE.position.set(tx + 1.35, deckH + 0.58, tz);
+        const bagRim = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.24, 0.34), sandbagMat);
+        bagRim.position.set(tx, deckH + 1.12, tz > sz ? tz + 1.32 : tz - 1.32);
+        this.shelterGroup.add(railN, railS, railW, railE, bagRim);
+
+        // Corrugated steel roof canopy + mounted corner searchlight
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(3.25, 0.18, 3.25), canopyMat);
+        roof.position.set(tx, deckH + 2.38, tz);
+        roof.castShadow = true;
+        const lightHead = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.28, 0.32), lampMat);
+        lightHead.position.set(tx + (tx < sx ? -0.9 : 0.9), deckH + 2.12, tz + (tz > sz ? 1.3 : -1.3));
+        this.shelterGroup.add(roof, lightHead);
+
+        // Steel access ladder facing courtyard center
+        const ladDirX = tx < sx ? 1.36 : -1.36;
+        for (let r = 0; r < 8; r++) {
+          const rung = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.55), legMat);
+          rung.position.set(tx + ladDirX, 0.45 + r * (deckH / 8.2), tz);
+          this.shelterGroup.add(rung);
+        }
+
+        // Solid base footprint collider so players/cars don't walk through tower legs
+        this.shelterColliders.push({
+          minX: tx - 1.35,
+          maxX: tx + 1.35,
+          minZ: tz - 1.35,
+          maxZ: tz + 1.35,
+          minY: 0,
+          maxY: deckH,
+        });
+
+        this.shelterWatchtowerPositions.push(new THREE.Vector3(tx, deckH + 0.14, tz));
       });
     }
 
@@ -4038,15 +5657,15 @@ export class ApocalypseEngine {
   }
 
   private getAdaptiveZombieCap(isNight: boolean): number {
-    const raidBonus = this.shelterPhase === 'under_attack' ? 12 : 0;
-    const escapeBonus = this.packedHordeActive ? 18 : 0;
+    const raidBonus = this.shelterPhase === 'under_attack' ? 10 : 0;
+    const escapeBonus = this.packedHordeActive ? 14 : 0;
     if (this.isSoftwareGl || this.settings.graphics === 'low') {
-      return (isNight ? 26 : 22) + Math.round((raidBonus + escapeBonus) * 0.45);
+      return (isNight ? 20 : 18) + Math.round((raidBonus + escapeBonus) * 0.4);
     }
     if (this.isMobileDevice || this.settings.graphics === 'medium') {
-      return (isNight ? 34 : 30) + Math.round((raidBonus + escapeBonus) * 0.6);
+      return (isNight ? 28 : 24) + Math.round((raidBonus + escapeBonus) * 0.55);
     }
-    return (isNight ? 48 : 44) + Math.round((raidBonus + escapeBonus) * 0.75);
+    return (isNight ? 40 : 36) + Math.round((raidBonus + escapeBonus) * 0.75);
   }
 
   private emitNoise(x: number, z: number, radius: number) {
@@ -4098,13 +5717,59 @@ export class ApocalypseEngine {
   private spawnInitialZombies() {
     const cap = this.getAdaptiveZombieCap(false);
     const scaleFactor = cap / 70;
+    const isLightDevice = this.isMobileDevice || this.settings.graphics === 'low';
 
-    // 1. Populate all 6 dense city Horde Zones (Shopping Centres, Hospital, Industrial, Residential, Downtown, Police)
+    // 1. Populate creepy indoor buildings (Hospital, Grocery Stores, Mall, Pharmacy, Clinic, Diner)
+    //    AND elevated Skyscraper upper floors / rooftops so exploring inside is genuinely tense!
+    const indoorSpecs: {
+      landmarkId: string;
+      count: number;
+      y: number;
+      types: ZombieArchetype[];
+    }[] = [
+      { landmarkId: 'med_hospital', count: isLightDevice ? 5 : 8, y: 0.14, types: ['normal', 'fast', 'special', 'bloater'] },
+      { landmarkId: 'med_hospital', count: 2, y: 20.54, types: ['fast', 'special'] },
+      { landmarkId: 'comm_supermarket', count: isLightDevice ? 5 : 8, y: 0.14, types: ['normal', 'fast', 'strong', 'bloater'] },
+      { landmarkId: 'res_shop', count: isLightDevice ? 3 : 4, y: 0.14, types: ['normal', 'fast'] },
+      { landmarkId: 'comm_mall', count: isLightDevice ? 4 : 6, y: 0.14, types: ['normal', 'fast', 'strong'] },
+      { landmarkId: 'med_pharmacy', count: 3, y: 0.14, types: ['normal', 'fast', 'special'] },
+      { landmarkId: 'med_clinic', count: 3, y: 0.14, types: ['normal', 'fast', 'bloater'] },
+      { landmarkId: 'comm_restaurant', count: 3, y: 0.14, types: ['normal', 'fast'] },
+      { landmarkId: 'comm_offices', count: 2, y: 0.14, types: ['normal', 'fast'] },
+      { landmarkId: 'comm_offices', count: 3, y: Math.round(30 * 0.48) + 0.18, types: ['fast', 'strong', 'special'] },
+      { landmarkId: 'comm_offices', count: 2, y: 30.54, types: ['fast', 'armoured'] },
+      { landmarkId: 'comm_skyline', count: 3, y: Math.round(36 * 0.48) + 0.18, types: ['normal', 'fast', 'special'] },
+      { landmarkId: 'comm_skyline', count: 2, y: 36.54, types: ['strong', 'fast'] },
+      { landmarkId: 'res_apartments', count: 2, y: 0.14, types: ['normal', 'fast'] },
+      { landmarkId: 'res_apartments', count: 2, y: 22.54, types: ['fast', 'special'] },
+    ];
+
+    for (const spec of indoorSpecs) {
+      const lm = LANDMARKS.find((l) => l.id === spec.landmarkId);
+      if (!lm) continue;
+      for (let i = 0; i < spec.count; i++) {
+        // Spread zombies inside interior rooms (avoiding elevator shaft corner on right-rear)
+        const lx = lm.x + (Math.random() - 0.56) * (lm.width - 4.2);
+        const lz = lm.z + (Math.random() - 0.46) * (lm.depth - 4.2);
+        const arch = spec.types[i % spec.types.length];
+        this.spawnOneZombie(arch, lx, lz, {
+          y: spec.y,
+          role: 'indoor_lurker',
+          indoorLandmarkId: lm.id,
+          homeX: lm.x,
+          homeZ: lm.z,
+          wanderAngle: Math.random() * Math.PI * 2,
+        });
+      }
+    }
+
+    // 2. Populate all 6 dense city Horde Zones (Shopping Centres, Hospital, Industrial, Residential, Downtown, Police)
+    const outdoorBudget = Math.max(cap + 18, this.zombies.length + 24);
     HORDE_ZONES.forEach((zone, zIdx) => {
-      const zoneCount = Math.max(4, Math.round(zone.targetCount * scaleFactor * 0.72));
+      const zoneCount = Math.max(3, Math.round(zone.targetCount * scaleFactor * 0.58));
       const packId = `pack_${zone.id}`;
       for (let i = 0; i < zoneCount; i++) {
-        if (this.zombies.length >= cap - 3) break;
+        if (this.zombies.length >= outdoorBudget) break;
         const angle = (i / Math.max(1, zoneCount)) * Math.PI * 2 + Math.random() * 0.5;
         const dist = 5 + Math.random() * (zone.radius * 0.85);
         const zx = THREE.MathUtils.clamp(zone.x + Math.cos(angle) * dist, -155, 155);
@@ -4124,7 +5789,7 @@ export class ApocalypseEngine {
       }
     });
 
-    // 2. Spawn 2 rare Towering Boss Zombies in high-danger districts (Hospital & Research/Industrial perimeter)
+    // 3. Spawn 2 rare Towering Boss Zombies in high-danger districts (Hospital & Research/Industrial perimeter)
     this.spawnOneZombie('boss', 96, -86, {
       role: 'zone_wanderer',
       zoneId: 'zone_hospital',
@@ -4178,9 +5843,11 @@ export class ApocalypseEngine {
     fx?: number,
     fz?: number,
     opts?: {
-      role?: 'zone_wanderer' | 'street_horde' | 'shelter_raider';
+      y?: number;
+      role?: 'zone_wanderer' | 'street_horde' | 'shelter_raider' | 'indoor_lurker';
       hordeGroupId?: string | null;
       zoneId?: string | null;
+      indoorLandmarkId?: string | null;
       homeX?: number;
       homeZ?: number;
       approachDir?: CompassDirection;
@@ -4189,6 +5856,7 @@ export class ApocalypseEngine {
   ) {
     let x = fx ?? (Math.random() - 0.5) * 260;
     let z = fz ?? (Math.random() - 0.5) * 260;
+    const y = opts?.y ?? 0;
 
     // Keep regular city spawns out of immediate Outpost Haven safe courtyard
     if (fx === undefined && Math.hypot(x - -60, z - 60) < 32) {
@@ -4198,11 +5866,12 @@ export class ApocalypseEngine {
     const r = Math.random();
     let archetype: ZombieArchetype = forcedType || 'normal';
     if (!forcedType) {
-      if (r < 0.36) archetype = 'normal';
-      else if (r < 0.56) archetype = 'fast';
-      else if (r < 0.70) archetype = 'strong';
-      else if (r < 0.81) archetype = 'armoured';
-      else if (r < 0.91) archetype = 'special';
+      // Exciting mix of slow shambling walkers & fast sprinting runners!
+      if (r < 0.34) archetype = 'normal';
+      else if (r < 0.64) archetype = 'fast';
+      else if (r < 0.76) archetype = 'strong';
+      else if (r < 0.85) archetype = 'armoured';
+      else if (r < 0.94) archetype = 'special';
       else archetype = 'bloater';
     }
 
@@ -4210,18 +5879,18 @@ export class ApocalypseEngine {
       ZombieArchetype,
       { hp: number; spd: number; dmg: number; money: number; baseScale: number }
     > = {
-      normal: { hp: 74, spd: 3.45, dmg: 10, money: 25, baseScale: 1.02 },
-      fast: { hp: 56, spd: 6.1, dmg: 9, money: 35, baseScale: 0.96 },
-      strong: { hp: 165, spd: 3.15, dmg: 20, money: 55, baseScale: 1.32 },
-      armoured: { hp: 225, spd: 3.25, dmg: 16, money: 70, baseScale: 1.18 },
-      special: { hp: 145, spd: 5.0, dmg: 18, money: 90, baseScale: 1.24 },
-      bloater: { hp: 290, spd: 2.55, dmg: 26, money: 115, baseScale: 1.36 },
-      boss: { hp: 640, spd: 3.9, dmg: 28, money: 320, baseScale: 1.82 },
+      normal: { hp: 72, spd: 2.3 + Math.random() * 0.75, dmg: 10, money: 25, baseScale: 1.02 },
+      fast: { hp: 56, spd: 7.4 + Math.random() * 1.4, dmg: 9, money: 35, baseScale: 0.96 },
+      strong: { hp: 165, spd: 2.7 + Math.random() * 0.45, dmg: 20, money: 55, baseScale: 1.32 },
+      armoured: { hp: 225, spd: 2.85 + Math.random() * 0.4, dmg: 16, money: 70, baseScale: 1.18 },
+      special: { hp: 145, spd: 6.3 + Math.random() * 1.0, dmg: 18, money: 90, baseScale: 1.24 },
+      bloater: { hp: 290, spd: 1.95 + Math.random() * 0.35, dmg: 26, money: 115, baseScale: 1.36 },
+      boss: { hp: 640, spd: 4.1, dmg: 28, money: 320, baseScale: 1.82 },
     };
 
     const st = stats[archetype];
     const rig = createZombieModel(archetype, this.getModelMaps());
-    rig.root.position.set(x, 0, z);
+    rig.root.position.set(x, y, z);
     this.scene.add(rig.root);
 
     this.zombies.push({
@@ -4229,6 +5898,7 @@ export class ApocalypseEngine {
       archetype,
       rig,
       x,
+      y,
       z,
       rotY: opts?.wanderAngle ?? Math.random() * Math.PI * 2,
       hp: st.hp,
@@ -4245,6 +5915,7 @@ export class ApocalypseEngine {
       role: opts?.role ?? 'zone_wanderer',
       hordeGroupId: opts?.hordeGroupId ?? null,
       zoneId: opts?.zoneId ?? null,
+      indoorLandmarkId: opts?.indoorLandmarkId ?? null,
       homeX: opts?.homeX ?? x,
       homeZ: opts?.homeZ ?? z,
       approachDir: opts?.approachDir,
@@ -4273,10 +5944,11 @@ export class ApocalypseEngine {
     let bestDist = 60;
     let lockedPoint: THREE.Vector3 | null = null;
 
-    // Ray-to-zombie check so aiming at any infected converges the barrel directly onto them
+    // Ray-to-zombie check so aiming at any infected (ground OR upper floors!) converges the barrel directly onto them
     for (const z of this.zombies) {
+      const targetCenterY = z.y + 1.28 * z.baseScale;
       const tx = z.x - camOrigin.x;
-      const ty = 1.28 - camOrigin.y;
+      const ty = targetCenterY - camOrigin.y;
       const tz = z.z - camOrigin.z;
       const proj = tx * _v1.x + ty * _v1.y + tz * _v1.z;
       if (proj < 3.2 || proj > bestDist) continue;
@@ -4284,10 +5956,10 @@ export class ApocalypseEngine {
       const py = camOrigin.y + _v1.y * proj;
       const pz = camOrigin.z + _v1.z * proj;
       const lateralSq = (px - z.x) * (px - z.x) + (pz - z.z) * (pz - z.z);
-      const verticalErr = Math.abs(py - 1.25);
+      const verticalErr = Math.abs(py - targetCenterY);
       if (lateralSq < 0.72 && verticalErr < 0.95) {
         bestDist = proj;
-        lockedPoint = _v2.set(z.x, THREE.MathUtils.clamp(py, 0.7, 1.75), z.z);
+        lockedPoint = _v2.set(z.x, THREE.MathUtils.clamp(py, z.y + 0.7, z.y + 1.75 * z.baseScale), z.z);
       }
     }
 
@@ -4313,6 +5985,7 @@ export class ApocalypseEngine {
     const isDriverLocked = this.activeVehicle && (!this.inMultiplayerRoom || this.localSeatIndex === 0);
     if (
       this.mode !== 'playing' ||
+      this.playerTurned ||
       isDriverLocked ||
       this.reloading ||
       this.weaponSwitchTimer > 0 ||
@@ -4364,6 +6037,19 @@ export class ApocalypseEngine {
               z.x += fwdX * 1.45;
               z.z += fwdZ * 1.45;
             }
+          }
+        }
+      }
+      // Also allow melee attacks to strike turned multiplayer teammates so they can respawn!
+      for (const vis of this.remoteVisuals.values()) {
+        if (!vis.turned) continue;
+        const dx = vis.curX - this.playerX;
+        const dz = vis.curZ - this.playerZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= eq.range + 1.05) {
+          const dot = (dx * fwdX + dz * fwdZ) / Math.max(0.01, dist);
+          if (dot > 0.1) {
+            this.hitTurnedRemotePlayer(vis, dmg, false);
           }
         }
       }
@@ -4520,9 +6206,9 @@ export class ApocalypseEngine {
       kz = dz / d;
     }
 
-    this.spawnFleshImpactParticles(z.x, (isCrit ? 1.56 : 1.15) * z.baseScale, z.z);
+    this.spawnFleshImpactParticles(z.x, z.y + (isCrit ? 1.56 : 1.15) * z.baseScale, z.z);
     if (isCrit) {
-      this.spawnImpactSparks(z.x, 1.56 * z.baseScale, z.z, '#fde047');
+      this.spawnImpactSparks(z.x, z.y + 1.56 * z.baseScale, z.z, '#fde047');
       gameAudio.playHeadshotCrit();
     } else {
       gameAudio.playBulletImpact('flesh');
@@ -4603,9 +6289,41 @@ export class ApocalypseEngine {
   private computeNearbyPrompt(): NearbyPrompt | null {
     if (this.activeVehicle) return null;
 
+    // 0. Skyscraper & Hospital Working Elevators (call or ride up/down between floors!)
+    for (const el of this.elevators) {
+      if (el.moving) continue;
+      const distXZ = Math.hypot(el.x - this.playerX, el.z - this.playerZ);
+      if (distXZ < 3.4) {
+        let nearFloorIdx = -1;
+        for (let fi = 0; fi < el.floors.length; fi++) {
+          if (Math.abs(el.floors[fi].y - this.playerY) < 2.6) {
+            nearFloorIdx = fi;
+            break;
+          }
+        }
+        if (nearFloorIdx >= 0) {
+          if (el.currentFloorIdx !== nearFloorIdx) {
+            return {
+              kind: 'elevator',
+              id: el.id,
+              label: `Call Elevator (${el.floors[nearFloorIdx].label})`,
+              sublabel: el.buildingName,
+            };
+          }
+          const nextIdx = (el.currentFloorIdx + 1) % el.floors.length;
+          return {
+            kind: 'elevator',
+            id: el.id,
+            label: `Elevator → ${el.floors[nextIdx].label}`,
+            sublabel: el.buildingName,
+          };
+        }
+      }
+    }
+
     // 1. Infected crew member nearby
     for (const c of this.crew) {
-      if (c.alive && c.infected && Math.hypot(c.x - this.playerX, c.z - this.playerZ) < 3.6) {
+      if (c.alive && c.infected && Math.hypot(c.x - this.playerX, c.z - this.playerZ) < 3.6 && this.playerY < 2.5) {
         const def = CHARACTERS.find((ch) => ch.id === c.id);
         return {
           kind: 'crew_cure',
@@ -4617,7 +6335,7 @@ export class ApocalypseEngine {
     }
 
     // 2. St. Mercy Hospital Antidote Synthesizer
-    if (Math.hypot(this.playerX - 108, this.playerZ - (-95 - 7.8)) < 5.5) {
+    if (Math.hypot(this.playerX - 108, this.playerZ - (-95 - 7.8)) < 5.5 && this.playerY < 3.0) {
       return {
         kind: 'hospital_lab',
         id: 'med_hospital',
@@ -4627,7 +6345,7 @@ export class ApocalypseEngine {
     }
 
     // 3. Shelter Workbench
-    if (Math.hypot(this.playerX - -60, this.playerZ - 61.5) < 4.5) {
+    if (Math.hypot(this.playerX - -60, this.playerZ - 61.8) < 4.5 && this.playerY < 3.0) {
       return {
         kind: 'shelter',
         id: 'shelter_base',
@@ -4636,11 +6354,21 @@ export class ApocalypseEngine {
       };
     }
 
+    // 3a. Survival Shelter Water Storage Filtration Station
+    if (Math.hypot(this.playerX - -66.1, this.playerZ - 65.6) < 4.2 && this.playerY < 3.0) {
+      return {
+        kind: 'water_station',
+        id: 'shelter_water_tank',
+        label: 'Drink & Refill Clean Water',
+        sublabel: 'Shelter Water Storage · Restores 100% Hydration & Stamina',
+      };
+    }
+
     // 3b. Direct Field Repair when standing near damaged Shelter Main Gate or Walls
     const a = this.shelterAreas;
     const totalHp = a.gateHp + a.wallsHp + a.medicalHp + a.storageHp;
     const totalMax = a.gateMaxHp + a.wallsMaxHp + a.medicalMaxHp + a.storageMaxHp;
-    if (totalHp < totalMax - 15 && Math.hypot(this.playerX - -60, this.playerZ - 70.5) < 5.2) {
+    if (totalHp < totalMax - 15 && Math.hypot(this.playerX - -60, this.playerZ - 70.5) < 5.2 && this.playerY < 3.0) {
       const pct = Math.round((totalHp / Math.max(1, totalMax)) * 100);
       return {
         kind: 'shelter_repair',
@@ -4654,6 +6382,7 @@ export class ApocalypseEngine {
     if (
       this.activeAirdrop &&
       this.activeAirdrop.landed &&
+      this.playerY < 3.0 &&
       Math.hypot(this.activeAirdrop.x - this.playerX, this.activeAirdrop.z - this.playerZ) < 3.8
     ) {
       return {
@@ -4664,9 +6393,13 @@ export class ApocalypseEngine {
       };
     }
 
-    // 5. Loot crates
+    // 5. Loot crates (works on ground floor, sky office floors & rooftops!)
     for (const n of this.lootNodes) {
-      if (!n.collected && Math.hypot(n.x - this.playerX, n.z - this.playerZ) < 3.4) {
+      if (
+        !n.collected &&
+        Math.abs(n.y - this.playerY) < 2.8 &&
+        Math.hypot(n.x - this.playerX, n.z - this.playerZ) < 3.4
+      ) {
         return {
           kind: 'loot',
           id: n.id,
@@ -4676,45 +6409,189 @@ export class ApocalypseEngine {
       }
     }
 
-    // 5. Drivable & Shared Multiplayer Vehicles
-    const veh = this.findClosestVehicle(this.inMultiplayerRoom ? 5.6 : 4.4);
-    if (veh) {
-      const occCount = veh.occupants.length;
-      const hasOtherDriver = Boolean(veh.driverId && veh.driverId !== this.localPlayerId);
-      if (this.inMultiplayerRoom && hasOtherDriver) {
-        if (occCount >= veh.maxSeats) {
+    // 6. Drivable & Shared Multiplayer Getaway Vehicles (generous reach so everyone can jump in one car!)
+    if (this.playerY < 3.2) {
+      const veh = this.findClosestVehicle(this.inMultiplayerRoom ? 9.0 : 5.6);
+      if (veh) {
+        const occCount = veh.occupants.length;
+        const hasOtherDriver = Boolean(veh.driverId && veh.driverId !== this.localPlayerId);
+        if (this.inMultiplayerRoom && hasOtherDriver) {
+          if (occCount >= veh.maxSeats) {
+            return {
+              kind: 'vehicle',
+              id: veh.id,
+              label: `${veh.name} Full (${occCount}/${veh.maxSeats})`,
+              sublabel: `Driver: ${veh.driverName || 'Teammate'}`,
+            };
+          }
           return {
             kind: 'vehicle',
             id: veh.id,
-            label: `${veh.name} Full (${occCount}/${veh.maxSeats})`,
-            sublabel: `Driver: ${veh.driverName || 'Teammate'}`,
+            label: `Get In ${veh.name} (${occCount}/${veh.maxSeats})`,
+            sublabel: `Driver: ${veh.driverName || 'Teammate'} · Escape together!`,
           };
         }
         return {
           kind: 'vehicle',
           id: veh.id,
-          label: `Ride Together in ${veh.name} (${occCount}/${veh.maxSeats})`,
-          sublabel: `Driver: ${veh.driverName || 'Teammate'} · Shoot from passenger seat!`,
+          label: this.inMultiplayerRoom
+            ? `Drive ${veh.name} (${occCount}/${veh.maxSeats} seats)`
+            : `Drive ${veh.name} (6 Seats)`,
+          sublabel: `Fuel ${Math.round(veh.fuel)}% · Condition ${Math.round(veh.durability)}%`,
         };
       }
-      return {
-        kind: 'vehicle',
-        id: veh.id,
-        label: this.inMultiplayerRoom
-          ? `Drive ${veh.name} (${occCount}/${veh.maxSeats} seats)`
-          : `Drive ${veh.name}`,
-        sublabel: `Fuel ${Math.round(veh.fuel)}% · Condition ${Math.round(veh.durability)}%`,
-      };
     }
 
     return null;
   }
 
-  private resolveCollision(x: number, z: number, radius: number): [number, number] {
+  private getGroundHeightAt(x: number, z: number, currentY: number): number {
+    let bestY = 0;
+    for (const p of this.floorPlatforms) {
+      if (
+        x >= p.minX &&
+        x <= p.maxX &&
+        z >= p.minZ &&
+        z <= p.maxZ &&
+        p.y <= currentY + 1.45 &&
+        p.y > bestY
+      ) {
+        bestY = p.y;
+      }
+    }
+    for (const el of this.elevators) {
+      if (
+        Math.abs(x - el.x) <= 1.45 &&
+        Math.abs(z - el.z) <= 1.45 &&
+        el.currentY + 0.14 <= currentY + 1.45 &&
+        el.currentY + 0.14 > bestY
+      ) {
+        bestY = el.currentY + 0.14;
+      }
+    }
+    return bestY;
+  }
+
+  private updateElevators(dt: number) {
+    for (const el of this.elevators) {
+      const targetY = el.floors[el.targetFloorIdx].y;
+      const wantOpen = el.moving ? 0 : 1;
+      el.doorOpen01 = THREE.MathUtils.damp(el.doorOpen01, wantOpen, 9, dt);
+      const slide = 0.62 + el.doorOpen01 * 0.64;
+      el.doorLeft.position.x = -slide;
+      el.doorRight.position.x = slide;
+
+      if (el.moving) {
+        const diff = targetY - el.currentY;
+        const speed = 9.5;
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), speed * dt);
+        el.currentY += step;
+        el.cabGroup.position.y = el.currentY;
+
+        if (el.passengerRiding) {
+          this.playerY = el.currentY + 0.14;
+          this.playerVelY = 0;
+          // Keep player gently centered inside the moving cab
+          this.playerX = THREE.MathUtils.damp(this.playerX, el.x, 8, dt);
+          this.playerZ = THREE.MathUtils.damp(this.playerZ, el.z, 8, dt);
+        }
+
+        if (Math.abs(targetY - el.currentY) < 0.04) {
+          el.currentY = targetY;
+          el.cabGroup.position.y = targetY;
+          el.currentFloorIdx = el.targetFloorIdx;
+          el.moving = false;
+          if (el.passengerRiding) {
+            this.playerY = targetY + 0.14;
+            el.passengerRiding = false;
+          }
+          gameAudio.playElevatorChime();
+        }
+      }
+    }
+  }
+
+  private updateCreepyInteriors(dt: number) {
+    const t = performance.now() * 0.001;
+    // Animate flickering damaged fluorescent tubes & red emergency sconces (zero WebGL light cost!)
+    for (const f of this.flickeringFixtures) {
+      if (f.isRed) {
+        const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t * f.speed + f.phase));
+        f.mat.color.copy(f.baseColor).multiplyScalar(pulse);
+      } else {
+        const wave = Math.sin(t * f.speed + f.phase) * Math.sin(t * f.speed * 2.7 + f.phase * 1.9);
+        const sputter = wave < -0.58 ? 0.12 : wave < -0.22 ? 0.48 : 0.95;
+        f.mat.color.copy(f.baseColor).multiplyScalar(sputter);
+      }
+    }
+
+    // Activate 1 single pooled shadowless eerie interior light ONLY while player is inside a creepy building
+    if (this.interiorCreepLight) {
+      let insideCreepy: (typeof LANDMARKS)[number] | null = null;
+      if (this.playerY < 10) {
+        for (const lm of LANDMARKS) {
+          if (
+            lm.creepyInterior &&
+            Math.abs(this.playerX - lm.x) < lm.width * 0.5 &&
+            Math.abs(this.playerZ - lm.z) < lm.depth * 0.5
+          ) {
+            insideCreepy = lm;
+            break;
+          }
+        }
+      }
+      if (insideCreepy) {
+        const isMedical =
+          insideCreepy.kind === 'hospital' ||
+          insideCreepy.kind === 'clinic' ||
+          insideCreepy.kind === 'pharmacy';
+        this.interiorCreepLight.color.set(isMedical ? '#6ee7b7' : '#fbbf24');
+        this.interiorCreepLight.position.set(this.playerX, this.playerY + 3.4, this.playerZ);
+        const flicker = Math.sin(t * 14.5) * Math.sin(t * 6.3) < -0.55 ? 0.35 : 1.55;
+        this.interiorCreepLight.intensity = THREE.MathUtils.damp(
+          this.interiorCreepLight.intensity,
+          flicker,
+          18,
+          dt
+        );
+      } else if (this.interiorCreepLight.intensity > 0.01) {
+        this.interiorCreepLight.intensity = 0;
+      }
+    }
+  }
+
+  private rebuildColliderGrid() {
+    for (let i = 0; i < this.colliderGrid.length; i++) {
+      this.colliderGrid[i].length = 0;
+    }
+    for (const b of this.colliders) {
+      const cMinX = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.minX - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMaxX = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.maxX - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMinZ = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.minZ - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMaxZ = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((b.maxZ - GRID_MIN) / GRID_CELL_SIZE)));
+      for (let gz = cMinZ; gz <= cMaxZ; gz++) {
+        const rowOffset = gz * GRID_DIM;
+        for (let gx = cMinX; gx <= cMaxX; gx++) {
+          this.colliderGrid[rowOffset + gx].push(b);
+        }
+      }
+    }
+  }
+
+  private resolveCollision(
+    x: number,
+    z: number,
+    radius: number,
+    y = 0,
+    collideVehicles = false,
+    ignoreVehicleId?: string
+  ): [number, number] {
     let rx = THREE.MathUtils.clamp(x, -162, 162);
     let rz = THREE.MathUtils.clamp(z, -162, 162);
 
-    for (const b of this.colliders) {
+    const resolveBox = (b: ColliderBox) => {
+      const minY = b.minY ?? 0;
+      if (y + 1.65 <= minY || y >= b.maxY - 0.12) return;
       if (
         rx + radius > b.minX &&
         rx - radius < b.maxX &&
@@ -4731,8 +6608,117 @@ export class ApocalypseEngine {
         else if (minPen === penT) rz = b.minZ - radius;
         else rz = b.maxZ + radius;
       }
+    };
+
+    const nearShelter = rx > -82 && rx < -38 && rz > 38 && rz < 82;
+
+    // 3-iteration constraint relaxation over O(1) spatial hash cells prevents corner-clipping cleanly!
+    for (let iter = 0; iter < 3; iter++) {
+      const stamp = ++this.colliderQueryStamp;
+      const cMinX = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((rx - radius - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMaxX = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((rx + radius - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMinZ = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((rz - radius - GRID_MIN) / GRID_CELL_SIZE)));
+      const cMaxZ = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((rz + radius - GRID_MIN) / GRID_CELL_SIZE)));
+
+      for (let gz = cMinZ; gz <= cMaxZ; gz++) {
+        const rowOffset = gz * GRID_DIM;
+        for (let gx = cMinX; gx <= cMaxX; gx++) {
+          const cell = this.colliderGrid[rowOffset + gx];
+          for (let ci = 0; ci < cell.length; ci++) {
+            const b = cell[ci];
+            if (b.stamp === stamp) continue;
+            b.stamp = stamp;
+            resolveBox(b);
+          }
+        }
+      }
+
+      if (nearShelter) {
+        for (let si = 0; si < this.shelterColliders.length; si++) {
+          resolveBox(this.shelterColliders[si]);
+        }
+      }
+
+      // Solid vehicle-body collision so players can't walk through cars & cars collide realistically!
+      if (collideVehicles && y < 2.0) {
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const v = this.vehicles[vi];
+          if (v.id === ignoreVehicleId) continue;
+          const vehR = 2.05;
+          const dx = rx - v.x;
+          const dz = rz - v.z;
+          const minDist = radius + vehR;
+          if (Math.abs(dx) >= minDist || Math.abs(dz) >= minDist) continue;
+          const dist = Math.hypot(dx, dz);
+          if (dist < minDist) {
+            const nx = dist > 0.001 ? dx / dist : 1;
+            const nz = dist > 0.001 ? dz / dist : 0;
+            rx = v.x + nx * minDist;
+            rz = v.z + nz * minDist;
+          }
+        }
+      }
     }
+
+    rx = THREE.MathUtils.clamp(rx, -162, 162);
+    rz = THREE.MathUtils.clamp(rz, -162, 162);
     return [rx, rz];
+  }
+
+  /** Sub-stepped swept collision movement so fast cars & sprinting players never tunnel through walls */
+  private moveWithCollision(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    radius: number,
+    y = 0,
+    collideVehicles = false,
+    ignoreVehicleId?: string
+  ): [number, number] {
+    const dx = toX - fromX;
+    const dz = toZ - fromZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= 0.35) {
+      return this.resolveCollision(toX, toZ, radius, y, collideVehicles, ignoreVehicleId);
+    }
+    const steps = Math.min(8, Math.ceil(dist / 0.38));
+    let cx = fromX;
+    let cz = fromZ;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const targetX = fromX + dx * t;
+      const targetZ = fromZ + dz * t;
+      const [rx, rz] = this.resolveCollision(targetX, targetZ, radius, y, collideVehicles, ignoreVehicleId);
+      const blocked = Math.hypot(rx - targetX, rz - targetZ) > 0.04;
+      cx = rx;
+      cz = rz;
+      if (blocked) break;
+    }
+    return [cx, cz];
+  }
+
+  private isPointBlockedBySolidWall(x: number, y: number, z: number): boolean {
+    const gx = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((x - GRID_MIN) / GRID_CELL_SIZE)));
+    const gz = Math.max(0, Math.min(GRID_DIM - 1, Math.floor((z - GRID_MIN) / GRID_CELL_SIZE)));
+    const cell = this.colliderGrid[gz * GRID_DIM + gx];
+    for (let i = 0; i < cell.length; i++) {
+      const b = cell[i];
+      const minY = b.minY ?? 0;
+      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && y >= minY && y <= b.maxY) {
+        return true;
+      }
+    }
+    if (x > -80 && x < -40 && z > 40 && z < 80) {
+      for (let i = 0; i < this.shelterColliders.length; i++) {
+        const b = this.shelterColliders[i];
+        const minY = b.minY ?? 0;
+        if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && y >= minY && y <= b.maxY) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   // --- Per-Frame Simulation & Rendering ---
@@ -5010,11 +6996,12 @@ export class ApocalypseEngine {
         : 0;
 
     // Animate slide/bolt, magazine drop/insert, and 3D muzzle flash on both 3P and 1P rigs
-    const rigsToAnimate: WeaponModelRig[] = [];
+    this.rigsToAnimate.length = 0;
+    const rigsToAnimate = this.rigsToAnimate;
     if (this.playerRig?.weaponRig) rigsToAnimate.push(this.playerRig.weaponRig);
     if (this.fpViewmodel?.weaponRig) rigsToAnimate.push(this.fpViewmodel.weaponRig);
 
-    const activeEq = EQUIPMENT.find((e) => e.id === this.equippedWeaponId) || EQUIPMENT[0];
+    const activeEq = EQUIPMENT_BY_ID.get(this.equippedWeaponId) || EQUIPMENT[0];
     const activeLvl = this.weaponLevels[activeEq.id] || 1;
     const activeSuppressed =
       activeLvl >= 3 && activeEq.category !== 'shotgun' && activeEq.category !== 'melee';
@@ -5102,13 +7089,18 @@ export class ApocalypseEngine {
       const sprintPitch = isSprinting && !this.isAiming && !this.reloading ? -0.22 : 0;
       const sprintYaw = isSprinting && !this.isAiming && !this.reloading ? 0.38 : 0;
 
-      const targetX = THREE.MathUtils.lerp(hipX, 0.0, this.aimBlend) + bobX;
+      this.aimSwayYaw = THREE.MathUtils.damp(this.aimSwayYaw, 0, 11, dt);
+      this.aimSwayPitch = THREE.MathUtils.damp(this.aimSwayPitch, 0, 11, dt);
+
+      const targetX =
+        THREE.MathUtils.lerp(hipX, 0.0, this.aimBlend) + bobX - this.aimSwayYaw * 0.07;
       const targetY =
         THREE.MathUtils.lerp(hipY, adsY, this.aimBlend) -
         bobY -
         switchDip -
         reloadDip +
-        this.recoilKick * 0.025;
+        this.recoilKick * 0.025 +
+        this.aimSwayPitch * 0.05;
       const targetZ =
         THREE.MathUtils.lerp(hipZ, adsZ, this.aimBlend) + this.recoilKick * 0.075;
 
@@ -5124,9 +7116,9 @@ export class ApocalypseEngine {
       }
 
       this.fpViewmodel.container.rotation.set(
-        this.recoilKick * 0.14 + sprintPitch + meleePitch - switchDip * 1.4,
-        sprintYaw + meleeYaw,
-        reloadRoll + this.crouchBlend * (1 - this.aimBlend) * 0.12
+        this.recoilKick * 0.14 + sprintPitch + meleePitch - switchDip * 1.4 - this.aimSwayPitch * 0.45,
+        sprintYaw + meleeYaw - this.aimSwayYaw * 0.72,
+        reloadRoll + this.crouchBlend * (1 - this.aimBlend) * 0.12 - this.aimSwayYaw * 0.26
       );
     }
 
@@ -5167,7 +7159,7 @@ export class ApocalypseEngine {
   }
 
   private updatePlaying(dt: number) {
-    const charDef = CHARACTERS.find((c) => c.id === this.selectedCharId) || CHARACTERS[0];
+    const charDef = CHARACTER_BY_ID.get(this.selectedCharId) || CHARACTERS[0];
     const isNight = this.timeOfDay < 5.5 || this.timeOfDay > 19.5;
     const kb = this.settings.keyBindings;
 
@@ -5207,11 +7199,31 @@ export class ApocalypseEngine {
       this.playerHp = Math.max(1, this.playerHp - dt * 1.4);
     }
 
-    // Player Infection countdown
-    if (this.playerInfected) {
+    // Fade screen-edge bite blood splatter smoothly
+    if (this.biteBloodAlpha > 0) {
+      this.biteBloodAlpha = Math.max(0, this.biteBloodAlpha - dt * (this.playerTurned ? 0.25 : 0.58));
+    }
+
+    // Player Infection countdown -> Turns player into a Zombie if uncured!
+    if (this.playerInfected && !this.playerTurned) {
       this.playerInfectionTimer -= dt;
       if (this.playerInfectionTimer <= 0) {
-        this.playerHp = 0;
+        this.turnLocalPlayerIntoZombie();
+      }
+    }
+
+    // While turned into a zombie: play eerie growls & handle solo auto-respawn (multiplayer waits for teammates to kill them!)
+    if (this.playerTurned) {
+      this.turnedGrowlTimer -= dt;
+      if (this.turnedGrowlTimer <= 0) {
+        this.turnedGrowlTimer = 3.2 + Math.random() * 2.5;
+        gameAudio.playZombieGrowl(false);
+      }
+      if (!this.inMultiplayerRoom && this.soloTurnedRespawnTimer > 0) {
+        this.soloTurnedRespawnTimer -= dt;
+        if (this.soloTurnedRespawnTimer <= 0) {
+          this.respawnFromTurned();
+        }
       }
     }
 
@@ -5233,10 +7245,12 @@ export class ApocalypseEngine {
       Boolean(this.activeVehicle) && (!this.inMultiplayerRoom || this.localSeatIndex === 0);
 
     if (this.activeVehicle && isDrivingLocally) {
-      // Dedicated 3-Mode Vehicle Driving Physics (PC Keys + Gamepad + Pad/Tilt/Wheel UI)
+      // Dedicated Fast Getaway Vehicle Physics (PC Keys + Turbo Boost + Gamepad + Pad/Tilt/Wheel UI)
       const v = this.activeVehicle;
-      const maxSpd = v.maxSpeed * (1 + this.vehicleUpgradeLevel * 0.15);
-      const accel = 19.5 * (1 + this.vehicleUpgradeLevel * 0.12);
+      const turboBoost =
+        this.keys.has(kb.sprint) || this.keys.has('ShiftRight') || this.touchSprinting;
+      const maxSpd = v.maxSpeed * (1 + this.vehicleUpgradeLevel * 0.15) * (turboBoost ? 1.22 : 1.0);
+      const accel = 34.0 * (1 + this.vehicleUpgradeLevel * 0.14) * (turboBoost ? 1.32 : 1.0);
 
       const ui = this.vehicleControlInput;
       const throttle = Math.min(1, Math.max(0, moveF, ui.throttle, this.gamepadVehThrottle));
@@ -5250,7 +7264,7 @@ export class ApocalypseEngine {
       v.handbrake = handbrake;
 
       const rawSteer = THREE.MathUtils.clamp(moveR + ui.steer + this.gamepadVehSteer, -1, 1);
-      v.steeringAngle = THREE.MathUtils.damp(v.steeringAngle, rawSteer, 11, dt);
+      v.steeringAngle = THREE.MathUtils.damp(v.steeringAngle, rawSteer, 12, dt);
 
       if (v.fuel > 0 && v.durability > 5) {
         if (throttle > 0.05 && brakeReq < 0.1) {
@@ -5258,18 +7272,19 @@ export class ApocalypseEngine {
         } else if (brakeReq > 0.05) {
           // Foot brake smoothly stops forward OR reverse motion
           if (Math.abs(v.speed) > 0.4) {
-            v.speed = THREE.MathUtils.damp(v.speed, 0, 6.2 * brakeReq, dt);
+            v.speed = THREE.MathUtils.damp(v.speed, 0, 7.2 * brakeReq, dt);
           } else {
             v.speed = 0;
           }
         } else if (reverseReq > 0.05) {
           if (v.speed > 1.2) {
-            v.speed = THREE.MathUtils.damp(v.speed, 0, 5.5, dt);
+            v.speed = THREE.MathUtils.damp(v.speed, 0, 6.2, dt);
           } else {
-            v.speed = Math.max(-maxSpd * 0.46, v.speed - accel * 0.95 * reverseReq * dt);
+            v.speed = Math.max(-maxSpd * 0.52, v.speed - accel * 0.95 * reverseReq * dt);
           }
         } else {
-          v.speed = THREE.MathUtils.damp(v.speed, 0, 2.2, dt);
+          // Smooth natural rolling coast instead of abrupt stop
+          v.speed = THREE.MathUtils.damp(v.speed, 0, 1.15, dt);
         }
       } else {
         v.speed = THREE.MathUtils.damp(v.speed, 0, 3.5, dt);
@@ -5280,20 +7295,27 @@ export class ApocalypseEngine {
           gameAudio.playBrakeScreech();
           this.brakeScreechCooldown = 0.65;
         }
-        v.speed = THREE.MathUtils.damp(v.speed, 0, 6.8, dt);
+        v.speed = THREE.MathUtils.damp(v.speed, 0, 7.4, dt);
       }
 
       const driftBoost = handbrake && Math.abs(v.speed) > 4 ? 1.48 : 1.0;
-      const steerFactor = Math.min(1, Math.abs(v.speed) / 4.0) * (v.speed >= -0.05 ? 1 : -1);
-      v.rotY -= v.steeringAngle * 2.2 * driftBoost * steerFactor * dt;
+      const steerFactor = Math.min(1, Math.abs(v.speed) / 4.2) * (v.speed >= -0.05 ? 1 : -1);
+      const speedSteerScale = 2.45 / (1 + Math.abs(v.speed) * 0.017);
+      v.rotY -= v.steeringAngle * speedSteerScale * driftBoost * steerFactor * dt;
 
       const nextX = v.x + Math.sin(v.rotY) * v.speed * dt;
       const nextZ = v.z + Math.cos(v.rotY) * v.speed * dt;
-      const [colX, colZ] = this.resolveCollision(nextX, nextZ, 2.1);
+      const [colX, colZ] = this.moveWithCollision(v.x, v.z, nextX, nextZ, 2.08, 0, true, v.id);
 
-      if (Math.hypot(colX - nextX, colZ - nextZ) > 0.18 && Math.abs(v.speed) > 6) {
-        v.durability = Math.max(0, v.durability - Math.abs(v.speed) * 0.38);
-        v.speed *= -0.25;
+      // Auto-pick up any nearby squadmates running alongside the getaway car!
+      if (!this.inMultiplayerRoom && Math.abs(v.speed) < 14) {
+        this.boardNearbyCrewIntoVehicle(v, 8.5);
+      }
+
+      if (Math.hypot(colX - nextX, colZ - nextZ) > 0.14 && Math.abs(v.speed) > 4.5) {
+        v.durability = Math.max(0, v.durability - Math.abs(v.speed) * 0.42);
+        this.cameraShake = Math.max(this.cameraShake, Math.min(1.1, Math.abs(v.speed) * 0.045));
+        v.speed *= -0.22;
         gameAudio.playHitImpact();
       }
       v.x = colX;
@@ -5304,6 +7326,21 @@ export class ApocalypseEngine {
 
       v.rig.root.position.set(v.x, 0, v.z);
       v.rig.root.rotation.y = v.rotY;
+
+      // Realistic Vehicle Suspension Physics: body roll into corners + nose pitch on acceleration/braking
+      const accelDelta = (v.speed - this.prevVehicleSpeed) / Math.max(0.016, dt);
+      this.prevVehicleSpeed = v.speed;
+      const targetPitch = THREE.MathUtils.clamp(-accelDelta * 0.0022, -0.055, 0.055);
+      const targetRoll = THREE.MathUtils.clamp(
+        v.steeringAngle * (v.speed / Math.max(1, v.maxSpeed)) * 0.085,
+        -0.075,
+        0.075
+      );
+      if (v.rig.chassisGroup) {
+        v.rig.chassisGroup.rotation.x = THREE.MathUtils.damp(v.rig.chassisGroup.rotation.x, targetPitch, 9, dt);
+        v.rig.chassisGroup.rotation.z = THREE.MathUtils.damp(v.rig.chassisGroup.rotation.z, targetRoll, 9, dt);
+      }
+
       // Rotate front wheel steering pivots & 3D interior steering wheel!
       for (const pivot of v.rig.frontWheelPivots) {
         pivot.rotation.y = -v.steeringAngle * 0.46;
@@ -5313,37 +7350,69 @@ export class ApocalypseEngine {
         w.rotation.x += v.speed * dt * 2.2;
       }
 
-      // High-impact horde plowing physics: ram & scatter packed zombies while escaping!
-      if (Math.abs(v.speed) > 4.2) {
+      // High-impact vehicle ramming: zombies hit by a moving car immediately fall & die!
+      if (Math.abs(v.speed) > 2.6) {
         const fwdX = Math.sin(v.rotY) * Math.sign(v.speed);
         const fwdZ = Math.cos(v.rotY) * Math.sign(v.speed);
         const sideX = Math.cos(v.rotY);
         const sideZ = -Math.sin(v.rotY);
-        const heavyBonus = v.type === 'pickup' || v.type === 'offroad' || v.type === 'van' ? 1.45 : 1.0;
-        const hullDmg = v.type === 'pickup' || v.type === 'offroad' ? 0.18 : 0.35;
+        const hullDmg =
+          v.type === 'raptor' || v.type === 'pickup' || v.type === 'offroad' || v.type === 'suv' ? 0.14 : 0.28;
         for (let i = this.zombies.length - 1; i >= 0; i--) {
           const z = this.zombies[i];
-          if (Math.hypot(z.x - v.x, z.z - v.z) < 2.75) {
+          if (z.y < 2.2 && Math.hypot(z.x - v.x, z.z - v.z) < 2.95) {
             const sideSign = ((z.x - v.x) * sideX + (z.z - v.z) * sideZ) >= 0 ? 1 : -1;
-            const launchX = fwdX * 0.85 + sideX * sideSign * 0.65;
-            const launchZ = fwdZ * 0.85 + sideZ * sideSign * 0.65;
-            this.damageZombie(z, Math.abs(v.speed) * 5.6 * heavyBonus, launchX, launchZ, true);
+            const launchX = fwdX * 0.9 + sideX * sideSign * 0.55;
+            const launchZ = fwdZ * 0.9 + sideZ * sideSign * 0.55;
+            // Instant lethal roadkill for regular/special infected so they fall & die on impact!
+            const impactDmg =
+              z.archetype === 'boss'
+                ? Math.max(140, Math.abs(v.speed) * 16)
+                : z.hp + 999;
+            this.damageZombie(z, impactDmg, launchX, launchZ, true);
+            gameAudio.playHitImpact();
             if (!z.isDead) {
-              z.x += launchX * 1.45;
-              z.z += launchZ * 1.45;
-              z.staggerTimer = Math.max(z.staggerTimer, 0.55);
+              z.x += launchX * 2.2;
+              z.z += launchZ * 2.2;
+              z.staggerTimer = Math.max(z.staggerTimer, 0.65);
             }
             v.durability = Math.max(0, v.durability - hullDmg);
-            v.speed *= 0.975;
+            v.speed *= 0.985;
+            this.cameraShake = Math.max(this.cameraShake, 0.24);
           }
         }
+        // Moving car can also run down a turned multiplayer teammate to eliminate & respawn them!
+        for (const vis of this.remoteVisuals.values()) {
+          if (!vis.turned) continue;
+          if (Math.hypot(vis.curX - v.x, vis.curZ - v.z) < 3.1) {
+            this.hitTurnedRemotePlayer(vis, Math.max(120, Math.abs(v.speed) * 18), true);
+            gameAudio.playHitImpact();
+            this.cameraShake = Math.max(this.cameraShake, 0.26);
+          }
+        }
+      }
+
+      // Update Mounted Truck-Bed Heavy Machine Gun on open trucks (Raptor & Pickup)!
+      if (v.rig.hasMountedGun) {
+        this.updateVehicleMountedGun(v, dt);
       }
 
       this.playerX = v.x;
       this.playerZ = v.z;
       this.playerY = 0;
       this.playerRotY = v.rotY;
-      gameAudio.updateVehicleEngine(true, v.speed / maxSpd);
+      const isHeavyV8 =
+        v.type === 'raptor' ||
+        v.type === 'muscle' ||
+        v.type === 'pickup' ||
+        v.type === 'suv' ||
+        v.type === 'offroad';
+      gameAudio.updateVehicleEngine(
+        true,
+        v.speed / maxSpd,
+        Math.max(throttle, reverseReq),
+        isHeavyV8
+      );
 
       // Sync vehicle state to teammates in multiplayer (~16 Hz)
       if (this.inMultiplayerRoom) {
@@ -5381,7 +7450,21 @@ export class ApocalypseEngine {
       this.playerZ = v.z - seat.x * sinR + seat.z * cosR;
       this.playerY = 0;
       this.playerRotY = v.rotY;
-      gameAudio.updateVehicleEngine(true, Math.abs(v.speed) / Math.max(1, v.maxSpeed));
+      if (v.rig.hasMountedGun) {
+        this.updateVehicleMountedGun(v, dt);
+      }
+      const isHeavyV8 =
+        v.type === 'raptor' ||
+        v.type === 'muscle' ||
+        v.type === 'pickup' ||
+        v.type === 'suv' ||
+        v.type === 'offroad';
+      gameAudio.updateVehicleEngine(
+        true,
+        Math.abs(v.speed) / Math.max(1, v.maxSpeed),
+        Math.abs(v.speed) > 2 ? 0.55 : 0.1,
+        isHeavyV8
+      );
     } else {
       // On-Foot Third-Person / First-Person Controller
       const wantSprint =
@@ -5401,11 +7484,11 @@ export class ApocalypseEngine {
         this.playerStamina = Math.min(this.playerMaxStamina, this.playerStamina + dt * (charDef.id === 'victor' ? 24 : 15));
       }
 
-      let moveSpeed = charDef.stats.speed;
-      if (isSprinting) moveSpeed *= 1.48;
-      if (this.abilityBuffTimer > 0 && (charDef.id === 'victor' || charDef.id === 'abigail')) moveSpeed *= 1.38;
-      if (this.isAiming) moveSpeed *= 0.62;
-      if (this.isCrouching) moveSpeed *= 0.58;
+      let moveSpeed = this.playerTurned ? 3.5 : charDef.stats.speed;
+      if (isSprinting && !this.playerTurned) moveSpeed *= 1.48;
+      if (!this.playerTurned && this.abilityBuffTimer > 0 && (charDef.id === 'victor' || charDef.id === 'abigail')) moveSpeed *= 1.38;
+      if (!this.playerTurned && this.isAiming) moveSpeed *= 0.62;
+      if (!this.playerTurned && this.isCrouching) moveSpeed *= 0.58;
 
       const fwdX = -Math.sin(this.camYaw);
       const fwdZ = -Math.cos(this.camYaw);
@@ -5416,23 +7499,32 @@ export class ApocalypseEngine {
       let dz = fwdZ * moveF + rightZ * moveR;
       const len = Math.hypot(dx, dz);
       playerMoving = len > 0.05 || this.dodgeTimer > 0;
-      if (this.dodgeTimer > 0) {
+      const ridingElevator = this.elevators.some((el) => el.moving && el.passengerRiding);
+      if (this.dodgeTimer > 0 && !ridingElevator) {
         const dodgeSpeed = 12.8;
-        const [nx, nz] = this.resolveCollision(
+        const [nx, nz] = this.moveWithCollision(
+          this.playerX,
+          this.playerZ,
           this.playerX + this.dodgeDirX * dodgeSpeed * dt,
           this.playerZ + this.dodgeDirZ * dodgeSpeed * dt,
-          0.55
+          0.55,
+          this.playerY,
+          true
         );
         this.playerX = nx;
         this.playerZ = nz;
         this.playerRotY = Math.atan2(this.dodgeDirX, this.dodgeDirZ);
-      } else if (len > 0.01) {
+      } else if (len > 0.01 && !ridingElevator) {
         dx /= len;
         dz /= len;
-        const [nx, nz] = this.resolveCollision(
+        const [nx, nz] = this.moveWithCollision(
+          this.playerX,
+          this.playerZ,
           this.playerX + dx * moveSpeed * dt,
           this.playerZ + dz * moveSpeed * dt,
-          0.55
+          0.55,
+          this.playerY,
+          true
         );
         this.playerX = nx;
         this.playerZ = nz;
@@ -5441,28 +7533,55 @@ export class ApocalypseEngine {
         const diff = Math.atan2(Math.sin(targetRot - this.playerRotY), Math.cos(targetRot - this.playerRotY));
         this.playerRotY += diff * Math.min(1, dt * 12);
 
+        const groundYStep = this.getGroundHeightAt(this.playerX, this.playerZ, this.playerY);
         this.footstepTimer -= dt;
-        if (this.footstepTimer <= 0 && this.playerY <= 0.05) {
+        if (this.footstepTimer <= 0 && this.playerY <= groundYStep + 0.08) {
           gameAudio.playFootstep(isSprinting, this.isCrouching);
           this.footstepTimer = isSprinting ? 0.3 : this.isCrouching ? 0.56 : 0.45;
         }
       }
 
-      // Gravity & Jumping
-      const prevVelY = this.playerVelY;
-      this.playerVelY -= 19.5 * dt;
-      this.playerY += this.playerVelY * dt;
-      if (this.playerY < 0) {
-        if (prevVelY < -3.2) {
-          gameAudio.playLand(prevVelY < -9.5);
+      // Gravity, Jumping & Realistic Building Fall Death (falling from a tall building kills player & respawns at base!)
+      const groundY = this.getGroundHeightAt(this.playerX, this.playerZ, this.playerY);
+      if (ridingElevator) {
+        this.playerFallPeakY = this.playerY;
+      } else {
+        if (this.playerY > groundY + 0.15) {
+          this.playerFallPeakY = Math.max(this.playerFallPeakY, this.playerY);
         }
-        this.playerY = 0;
-        this.playerVelY = 0;
+        const prevVelY = this.playerVelY;
+        this.playerVelY -= 19.5 * dt;
+        this.playerY += this.playerVelY * dt;
+        if (this.playerY <= groundY) {
+          const fallHeight = this.playerFallPeakY - groundY;
+          if (fallHeight >= 7.5) {
+            // Fatal fall from a tall building / rooftop!
+            this.playerHp = 0;
+            this.lastDownReason = 'fall';
+            this.cameraShake = 1.65;
+            gameAudio.playLand(true);
+            gameAudio.playHitImpact();
+          } else if (fallHeight >= 3.8) {
+            // Heavy scaled fall injury from high ledges
+            const fallDmg = Math.round((fallHeight - 3.2) * 24);
+            this.playerHp = Math.max(0, this.playerHp - fallDmg);
+            this.cameraShake = 0.85;
+            gameAudio.playLand(true);
+            if (this.playerHp <= 0) {
+              this.lastDownReason = 'fall';
+            }
+          } else if (prevVelY < -3.2) {
+            gameAudio.playLand(prevVelY < -9.5);
+          }
+          this.playerY = groundY;
+          this.playerVelY = 0;
+          this.playerFallPeakY = groundY;
+        }
       }
 
       // Multi-joint natural anatomical locomotion, crouching, jumping tuck & combat aiming
-      const isMoving = len > 0.05;
-      const isAirborne = this.playerY > 0.08;
+      const isMoving = len > 0.05 && !ridingElevator;
+      const isAirborne = !ridingElevator && this.playerY > groundY + 0.1;
       if (isMoving) {
         this.playerAnimPhase += dt * (isSprinting ? 13.5 : this.isCrouching ? 6.5 : 8.8);
       }
@@ -5479,7 +7598,7 @@ export class ApocalypseEngine {
       }
 
       if (this.aimHoldTimer > 0) this.aimHoldTimer = Math.max(0, this.aimHoldTimer - dt);
-      const eq = EQUIPMENT.find((e) => e.id === this.equippedWeaponId) || EQUIPMENT[0];
+      const eq = EQUIPMENT_BY_ID.get(this.equippedWeaponId) || EQUIPMENT[0];
       const aimingOrFiring =
         (this.isAiming || this.mouseDown || this.aimHoldTimer > 0) && eq.slot === 'ranged';
 
@@ -5498,7 +7617,7 @@ export class ApocalypseEngine {
             Math.sin(targetAimYaw - this.playerRotY),
             Math.cos(targetAimYaw - this.playerRotY)
           );
-          this.playerRotY += yawDiff * Math.min(1, dt * 18);
+          this.playerRotY += yawDiff * Math.min(1, dt * 26);
           this.playerRig.root.rotation.y = this.playerRotY;
         } else {
           this.playerRig.root.rotation.y = this.playerRotY;
@@ -5534,7 +7653,7 @@ export class ApocalypseEngine {
           this.playerRig.rightKnee.rotation.x = THREE.MathUtils.damp(this.playerRig.rightKnee.rotation.x, rKneeTarget, 16, dt);
         }
 
-        // Natural stride bob, crouch drop, dodge tuck & forward torso lean
+        // Natural stride bob, crouch drop, dodge tuck & upper-body aim tracking
         const dodgeProgress = this.dodgeTimer > 0 ? Math.sin((this.dodgeTimer / 0.34) * Math.PI) : 0;
         const bobY =
           (isMoving && !isAirborne && this.dodgeTimer <= 0
@@ -5543,60 +7662,63 @@ export class ApocalypseEngine {
           this.crouchBlend * 0.32 -
           dodgeProgress * 0.34;
         this.playerRig.bodyGroup.position.y = bobY;
+        const aimPitch = aimingOrFiring ? THREE.MathUtils.clamp(this.camPitch, -0.5, 0.78) : 0;
         const targetLean =
           (isMoving ? (isSprinting ? 0.16 : 0.07) : 0.02) +
           this.crouchBlend * 0.24 +
-          dodgeProgress * 0.85;
-        this.playerRig.spineGroup.rotation.x = THREE.MathUtils.damp(this.playerRig.spineGroup.rotation.x, targetLean, 14, dt);
+          dodgeProgress * 0.85 +
+          aimPitch * 0.26;
+        this.playerRig.spineGroup.rotation.x = THREE.MathUtils.damp(this.playerRig.spineGroup.rotation.x, targetLean, 18, dt);
+        this.playerRig.headGroup.rotation.x = THREE.MathUtils.damp(this.playerRig.headGroup.rotation.x, aimPitch * 0.45, 18, dt);
         const meleeActive = this.meleeSwingTimer > 0 && eq.slot === 'melee';
         const meleeSwingP = meleeActive ? 1 - this.meleeSwingTimer / 0.28 : 0;
         const meleeArc = meleeActive ? Math.sin(meleeSwingP * Math.PI) : 0;
         this.playerRig.spineGroup.rotation.y = THREE.MathUtils.damp(
           this.playerRig.spineGroup.rotation.y,
           meleeActive ? -0.45 + meleeSwingP * 0.9 : aimingOrFiring ? -0.14 : isMoving ? -s * 0.12 : 0,
-          meleeActive ? 26 : 12,
+          meleeActive ? 26 : 16,
           dt
         );
 
-        // Articulated shoulders & bending elbows (react to aiming, firing recoil, reloading & melee swing)
+        // Articulated shoulders & bending elbows (pitch with finger aim, recoil, reloading & melee swing)
         const reloadArmOffset = this.reloading ? 0.42 : 0;
         const recoilPitchArm = -this.recoilKick * 0.24;
         this.playerRig.leftArm.rotation.x = THREE.MathUtils.damp(
           this.playerRig.leftArm.rotation.x,
-          aimingOrFiring ? -1.12 : this.reloading ? -0.95 : -s * strideAmp * 0.78,
-          14,
+          aimingOrFiring ? -1.12 + aimPitch * 0.65 : this.reloading ? -0.95 : -s * strideAmp * 0.78,
+          18,
           dt
         );
         this.playerRig.leftArm.rotation.z = THREE.MathUtils.damp(
           this.playerRig.leftArm.rotation.z,
           aimingOrFiring ? 0.26 : 0.04,
-          14,
+          16,
           dt
         );
         this.playerRig.leftElbow.rotation.x = THREE.MathUtils.damp(
           this.playerRig.leftElbow.rotation.x,
           aimingOrFiring ? -0.78 : this.reloading ? -1.15 : isMoving ? -0.45 - Math.max(0, s) * 0.45 : -0.18,
-          14,
+          16,
           dt
         );
         this.playerRig.rightArm.rotation.x = THREE.MathUtils.damp(
           this.playerRig.rightArm.rotation.x,
           meleeActive
             ? -2.1 + meleeSwingP * 2.35
-            : (aimingOrFiring ? -1.28 : s * strideAmp * 0.42 - 0.36) + reloadArmOffset + recoilPitchArm,
-          meleeActive ? 28 : 16,
+            : (aimingOrFiring ? -1.28 + aimPitch * 0.65 : s * strideAmp * 0.42 - 0.36) + reloadArmOffset + recoilPitchArm,
+          meleeActive ? 28 : 20,
           dt
         );
         this.playerRig.rightArm.rotation.z = THREE.MathUtils.damp(
           this.playerRig.rightArm.rotation.z,
           meleeActive ? -0.45 + meleeSwingP * 0.7 : 0,
-          meleeActive ? 28 : 14,
+          meleeActive ? 28 : 16,
           dt
         );
         this.playerRig.rightElbow.rotation.x = THREE.MathUtils.damp(
           this.playerRig.rightElbow.rotation.x,
           meleeActive ? -0.35 - meleeArc * 0.55 : aimingOrFiring ? -0.26 : -0.52,
-          meleeActive ? 28 : 16,
+          meleeActive ? 28 : 18,
           dt
         );
 
@@ -5626,18 +7748,33 @@ export class ApocalypseEngine {
           );
         }
 
-        if (this.playerRig.statusHalo) {
-          (this.playerRig.statusHalo.material as THREE.MeshBasicMaterial).opacity = this.playerInfected ? 0.75 : 0;
-        }
+        if (this.playerTurned) {
+          // Feral zombie lurching pose while turned!
+          const lurch = Math.sin(this.playerAnimPhase * 0.9 + nowSec * 1.4);
+          this.playerRig.spineGroup.rotation.x = 0.36;
+          this.playerRig.spineGroup.rotation.z = lurch * 0.14;
+          this.playerRig.leftArm.rotation.x = -1.25 + lurch * 0.18;
+          this.playerRig.rightArm.rotation.x = -1.32 - lurch * 0.18;
+          this.playerRig.leftElbow.rotation.x = -0.45;
+          this.playerRig.rightElbow.rotation.x = -0.45;
+          this.playerRig.headGroup.rotation.z = -lurch * 0.18;
+          if (this.playerRig.statusHalo) {
+            (this.playerRig.statusHalo.material as THREE.MeshBasicMaterial).opacity = 0.92;
+          }
+        } else {
+          if (this.playerRig.statusHalo) {
+            (this.playerRig.statusHalo.material as THREE.MeshBasicMaterial).opacity = this.playerInfected ? 0.75 : 0;
+          }
 
-        const playerSpeaking =
-          this.inGameSpeakerId === this.selectedCharId && gameAudio.isVoicePlaying();
-        applyFacialExpressionAndLipSync(
-          this.playerRig,
-          playerSpeaking ? 'determined' : 'tense',
-          playerSpeaking ? gameAudio.getVoiceMouthLevel() : 0,
-          nowSec
-        );
+          const playerSpeaking =
+            this.inGameSpeakerId === this.selectedCharId && gameAudio.isVoicePlaying();
+          applyFacialExpressionAndLipSync(
+            this.playerRig,
+            playerSpeaking ? 'determined' : 'tense',
+            playerSpeaking ? gameAudio.getVoiceMouthLevel() : 0,
+            nowSec
+          );
+        }
       }
     }
 
@@ -5691,7 +7828,11 @@ export class ApocalypseEngine {
     // Update 10 AI Crew Members (including watchtowers, triage & shelter defence!)
     this.updateCrewAI(dt);
 
-    // Update Zombies + Dense City Hordes + 3-Tier LOD + Shelter Breaching + Shock Barriers
+    // Update 3D Skyscraper Elevators & Flickering Creepy Interiors
+    this.updateElevators(dt);
+    this.updateCreepyInteriors(dt);
+
+    // Update Zombies + Dense City Hordes + Indoor Ambushes + 3-Tier LOD + Shelter Breaching
     this.updateZombiesAI(dt, isNight);
 
     // Update Projectiles, Shell Casings, Grenades, Explosions, Smoke/Impact Particles & Permanent Dead Bodies
@@ -5781,24 +7922,36 @@ export class ApocalypseEngine {
               ridingVeh.rig.passengerSeats[0];
         const sinR = Math.sin(ridingVeh.rotY);
         const cosR = Math.cos(ridingVeh.rotY);
+        const isOpenBedSeat = ridingVeh.rig.hasMountedGun && vis.seatIndex >= 2;
+        const isGunnerSeat = ridingVeh.rig.hasMountedGun && vis.seatIndex === 2;
         vis.curX = ridingVeh.x + seat.x * cosR + seat.z * sinR;
         vis.curZ = ridingVeh.z - seat.x * sinR + seat.z * cosR;
-        vis.curRotY = ridingVeh.rotY;
-        vis.rig.root.position.set(vis.curX, seat.y - 0.85, vis.curZ);
+        const turretWorldYaw = ridingVeh.rotY + (ridingVeh.rig.turretGroup?.rotation.y ?? 0);
+        vis.curRotY = isGunnerSeat ? turretWorldYaw : ridingVeh.rotY;
+        vis.rig.root.position.set(vis.curX, isGunnerSeat ? seat.y : seat.y - 0.85, vis.curZ);
         vis.rig.root.rotation.y = vis.curRotY;
-        vis.rig.root.visible = !(
-          this.activeVehicle === ridingVeh &&
-          this.vehicleCameraMode === 'interior' &&
-          vis.seatIndex <= 0
-        );
-        vis.rig.leftLeg.rotation.x = -1.35;
-        vis.rig.rightLeg.rotation.x = -1.35;
-        vis.rig.leftKnee.rotation.x = 1.35;
-        vis.rig.rightKnee.rotation.x = 1.35;
-        vis.rig.spineGroup.rotation.x = 0.05;
-        vis.rig.leftArm.rotation.x = -0.68;
-        vis.rig.rightArm.rotation.x = -0.78;
+        // Players inside closed cars or enclosed truck cabs stay 100% inside (never sticking out through the roof!)
+        vis.rig.root.visible = isOpenBedSeat;
+        if (isGunnerSeat) {
+          vis.rig.leftLeg.rotation.x = -0.18;
+          vis.rig.rightLeg.rotation.x = 0.14;
+          vis.rig.leftKnee.rotation.x = 0.25;
+          vis.rig.rightKnee.rotation.x = 0.2;
+          vis.rig.spineGroup.rotation.x = 0.12;
+          vis.rig.leftArm.rotation.x = -1.15;
+          vis.rig.rightArm.rotation.x = -1.15;
+        } else {
+          vis.rig.leftLeg.rotation.x = -1.35;
+          vis.rig.rightLeg.rotation.x = -1.35;
+          vis.rig.leftKnee.rotation.x = 1.35;
+          vis.rig.rightKnee.rotation.x = 1.35;
+          vis.rig.spineGroup.rotation.x = 0.05;
+          vis.rig.leftArm.rotation.x = -0.68;
+          vis.rig.rightArm.rotation.x = -0.78;
+        }
       } else {
+        const prevRx = vis.curX;
+        const prevRz = vis.curZ;
         vis.curX = THREE.MathUtils.damp(vis.curX, vis.targetX, 10, dt);
         vis.curZ = THREE.MathUtils.damp(vis.curZ, vis.targetZ, 10, dt);
         const diff = Math.atan2(
@@ -5809,18 +7962,35 @@ export class ApocalypseEngine {
         vis.rig.root.visible = true;
         vis.rig.root.position.set(vis.curX, 0, vis.curZ);
         vis.rig.root.rotation.y = vis.curRotY;
-        vis.rig.leftLeg.rotation.x = THREE.MathUtils.damp(vis.rig.leftLeg.rotation.x, 0, 10, dt);
-        vis.rig.rightLeg.rotation.x = THREE.MathUtils.damp(vis.rig.rightLeg.rotation.x, 0, 10, dt);
-        vis.rig.leftKnee.rotation.x = THREE.MathUtils.damp(vis.rig.leftKnee.rotation.x, 0, 10, dt);
-        vis.rig.rightKnee.rotation.x = THREE.MathUtils.damp(vis.rig.rightKnee.rotation.x, 0, 10, dt);
-        vis.rig.spineGroup.rotation.x = THREE.MathUtils.damp(vis.rig.spineGroup.rotation.x, 0.02, 10, dt);
-        vis.rig.leftArm.rotation.x = THREE.MathUtils.damp(vis.rig.leftArm.rotation.x, -0.15, 10, dt);
-        vis.rig.rightArm.rotation.x = THREE.MathUtils.damp(vis.rig.rightArm.rotation.x, -0.22, 10, dt);
+        if (vis.turned) {
+          const moved = Math.hypot(vis.curX - prevRx, vis.curZ - prevRz);
+          vis.animPhase += dt * (moved > 0.01 ? 8.5 : 2.6);
+          const lurch = Math.sin(vis.animPhase);
+          vis.rig.leftLeg.rotation.x = lurch * 0.55;
+          vis.rig.rightLeg.rotation.x = -lurch * 0.55;
+          vis.rig.leftKnee.rotation.x = Math.max(0.1, -Math.cos(vis.animPhase) * 0.55 + 0.15);
+          vis.rig.rightKnee.rotation.x = Math.max(0.1, Math.cos(vis.animPhase) * 0.55 + 0.15);
+          vis.rig.spineGroup.rotation.x = 0.34;
+          vis.rig.spineGroup.rotation.z = lurch * 0.14;
+          vis.rig.leftArm.rotation.x = -1.28 + lurch * 0.16;
+          vis.rig.rightArm.rotation.x = -1.32 - lurch * 0.16;
+          vis.rig.leftElbow.rotation.x = -0.46;
+          vis.rig.rightElbow.rotation.x = -0.46;
+          vis.rig.headGroup.rotation.z = -lurch * 0.18;
+        } else {
+          vis.rig.leftLeg.rotation.x = THREE.MathUtils.damp(vis.rig.leftLeg.rotation.x, 0, 10, dt);
+          vis.rig.rightLeg.rotation.x = THREE.MathUtils.damp(vis.rig.rightLeg.rotation.x, 0, 10, dt);
+          vis.rig.leftKnee.rotation.x = THREE.MathUtils.damp(vis.rig.leftKnee.rotation.x, 0, 10, dt);
+          vis.rig.rightKnee.rotation.x = THREE.MathUtils.damp(vis.rig.rightKnee.rotation.x, 0, 10, dt);
+          vis.rig.spineGroup.rotation.x = THREE.MathUtils.damp(vis.rig.spineGroup.rotation.x, 0.02, 10, dt);
+          vis.rig.leftArm.rotation.x = THREE.MathUtils.damp(vis.rig.leftArm.rotation.x, -0.15, 10, dt);
+          vis.rig.rightArm.rotation.x = THREE.MathUtils.damp(vis.rig.rightArm.rotation.x, -0.22, 10, dt);
+        }
       }
     }
 
     // Update Camera (Cinematic Horde Warning Pan, Vehicle Cockpit, Chase, 1P ADS, or 3P Over-the-Shoulder)
-    const eq = EQUIPMENT.find((e) => e.id === this.equippedWeaponId) || EQUIPMENT[0];
+    const eq = EQUIPMENT_BY_ID.get(this.equippedWeaponId) || EQUIPMENT[0];
     if (this.shelterPhase === 'cinematic_warning') {
       const route = SHELTER_APPROACH_ROUTES[this.cinematicWarnDir];
       const p = THREE.MathUtils.clamp(1 - this.cinematicWarnTimer / 3.6, 0, 1);
@@ -5904,6 +8074,26 @@ export class ApocalypseEngine {
         vehFocusZ - Math.cos(this.camYaw) * 12 + rightZ * 0.72
       );
 
+      // Camera Wall Collision: pull camera forward if blocked by a solid wall so view never clips inside buildings
+      const originX = vehFocusX;
+      const originY = this.playerY + (this.activeVehicle ? 1.85 : 1.55);
+      const originZ = vehFocusZ;
+      for (let s = 1; s <= 6; s++) {
+        const frac = s / 6;
+        const tx = originX + (_v1.x - originX) * frac;
+        const ty = originY + (_v1.y - originY) * frac;
+        const tz = originZ + (_v1.z - originZ) * frac;
+        if (this.isPointBlockedBySolidWall(tx, ty, tz)) {
+          const safeFrac = Math.max(0.2, (s - 1.1) / 6);
+          _v1.set(
+            originX + (_v1.x - originX) * safeFrac,
+            originY + (_v1.y - originY) * safeFrac,
+            originZ + (_v1.z - originZ) * safeFrac
+          );
+          break;
+        }
+      }
+
       const dampK = this.isSoftwareGl ? 24 : 16;
       this.camPos.x = THREE.MathUtils.damp(this.camPos.x, _v1.x, dampK, dt);
       this.camPos.y = THREE.MathUtils.damp(this.camPos.y, Math.max(0.72, _v1.y), dampK, dt);
@@ -5939,19 +8129,25 @@ export class ApocalypseEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Check player downed
-    if (this.playerHp <= 0) {
+    // Check player downed (combat OR fatal fall from a tall building -> respawn safely at Outpost Haven!)
+    // Note: if playerTurned in multiplayer, they stay turned until teammates kill them!
+    if (this.playerHp <= 0 && !this.playerTurned) {
+      const reason = this.lastDownReason;
+      this.lastDownReason = 'combat';
       this.playerHp = this.playerMaxHp;
       this.playerInfected = false;
       this.playerInfectionTimer = 0;
       this.playerX = -60;
-      this.playerZ = 62;
+      this.playerY = 0;
+      this.playerZ = 62.5;
+      this.playerVelY = 0;
+      this.playerFallPeakY = 0;
       if (this.activeVehicle) {
         this.dismountVehicleLocal(true);
       }
       if (this.playerRig) this.playerRig.root.visible = !this.customPlayerGlb && this.cameraMode === 'third_person';
       gameAudio.playDefeatMusic();
-      this.callbacks.onPlayerDowned();
+      this.callbacks.onPlayerDowned(reason);
     }
 
     // Network transform broadcast (10 Hz)
@@ -6242,25 +8438,39 @@ export class ApocalypseEngine {
         const seat = v.rig.passengerSeats[c.seatIndex] || v.rig.passengerSeats[0];
         const sinR = Math.sin(v.rotY);
         const cosR = Math.cos(v.rotY);
+        const isOpenBedSeat = v.rig.hasMountedGun && c.seatIndex >= 1;
+        const isGunnerSeat = v.rig.hasMountedGun && c.seatIndex === 1;
         c.x = v.x + seat.x * cosR + seat.z * sinR;
-        c.y = seat.y - 0.85;
+        c.y = isGunnerSeat ? seat.y : seat.y - 0.85;
         c.z = v.z - seat.x * sinR + seat.z * cosR;
-        c.rotY = v.rotY;
+        const turretWorldYaw = v.rotY + (v.rig.turretGroup?.rotation.y ?? 0);
+        c.rotY = isGunnerSeat ? turretWorldYaw : v.rotY;
         c.rig.root.position.set(c.x, c.y, c.z);
         c.rig.root.rotation.y = c.rotY;
-        c.rig.root.visible =
-          v.type === 'pickup' || this.vehicleCameraMode === 'exterior' || c.seatIndex === 0;
-        c.rig.leftLeg.rotation.x = -1.35;
-        c.rig.rightLeg.rotation.x = -1.35;
-        c.rig.leftKnee.rotation.x = 1.35;
-        c.rig.rightKnee.rotation.x = 1.35;
-        c.rig.spineGroup.rotation.x = 0.05;
-        c.rig.leftArm.rotation.x = -0.65;
-        c.rig.rightArm.rotation.x = -0.75;
+        // Closed cars & front truck cab: passengers stay fully tucked inside the cabin (no roof clipping!).
+        // Open truck bed (Raptor & Pickup): gunner stands behind the mounted MG and squadmates crouch inside the bed!
+        c.rig.root.visible = isOpenBedSeat;
+        if (isGunnerSeat) {
+          c.rig.leftLeg.rotation.x = -0.18;
+          c.rig.rightLeg.rotation.x = 0.14;
+          c.rig.leftKnee.rotation.x = 0.25;
+          c.rig.rightKnee.rotation.x = 0.2;
+          c.rig.spineGroup.rotation.x = 0.12;
+          c.rig.leftArm.rotation.x = -1.15;
+          c.rig.rightArm.rotation.x = -1.15;
+        } else {
+          c.rig.leftLeg.rotation.x = -1.35;
+          c.rig.rightLeg.rotation.x = -1.35;
+          c.rig.leftKnee.rotation.x = 1.35;
+          c.rig.rightKnee.rotation.x = 1.35;
+          c.rig.spineGroup.rotation.x = 0.05;
+          c.rig.leftArm.rotation.x = -0.65;
+          c.rig.rightArm.rotation.x = -0.75;
+        }
         return;
       }
 
-      const def = CHARACTERS.find((ch) => ch.id === c.id);
+      const def = CHARACTER_BY_ID.get(c.id);
       const baseSpd = def?.stats.speed || 7.2;
       const inShelter = Math.hypot(c.x - -60, c.z - 60) < 13.5;
       if (inShelter && this.shelterAreas.medicalHp > 10) {
@@ -6275,7 +8485,9 @@ export class ApocalypseEngine {
       // 1. Scan for nearest zombie threat (Watchtower snipers see much farther!)
       let closestZ: ZombieEntity | null = null;
       let bestZD = onWatchtower ? 46 : siegeActive ? 34 : this.crewCommand === 'protect' ? 26 : 22;
-      for (const z of this.zombies) {
+      for (let zi = 0; zi < this.zombies.length; zi++) {
+        const z = this.zombies[zi];
+        if (Math.abs(z.x - c.x) >= bestZD || Math.abs(z.z - c.z) >= bestZD) continue;
         const zd = Math.hypot(z.x - c.x, z.z - c.z);
         // Prioritize shelter raiders during an active attack
         const score = siegeActive && z.role === 'shelter_raider' ? zd * 0.72 : zd;
@@ -6566,9 +8778,11 @@ export class ApocalypseEngine {
 
       if (isAimingAtZombie) {
         this.crewAimVec.set(c.aimTargetX, c.aimTargetY, c.aimTargetZ);
-        c.rig.root.updateMatrixWorld(true);
-        c.rig.weaponMount.lookAt(this.crewAimVec);
-        c.rig.weaponMount.updateMatrixWorld(true);
+        if (c.attackCooldown <= 0 || (this.lodFrameCounter + idx) % 2 === 0) {
+          c.rig.root.updateMatrixWorld(true);
+          c.rig.weaponMount.lookAt(this.crewAimVec);
+          c.rig.weaponMount.updateMatrixWorld(true);
+        }
       } else {
         c.rig.weaponMount.rotation.set(Math.PI * 0.44, 0, 0);
       }
@@ -6614,14 +8828,16 @@ export class ApocalypseEngine {
         c.rig.weaponRig.muzzleFlash.visible = Boolean(closestZ && c.attackCooldown > 0.72);
       }
 
-      const crewNowSec = performance.now() * 0.001;
       const crewSpeaking = this.inGameSpeakerId === c.id && gameAudio.isVoicePlaying();
-      applyFacialExpressionAndLipSync(
-        c.rig,
-        crewSpeaking ? 'determined' : isAimingAtZombie ? 'fierce' : 'tense',
-        crewSpeaking ? gameAudio.getVoiceMouthLevel() : 0,
-        crewNowSec
-      );
+      if (crewSpeaking || (distToPlayer < 24 && (this.lodFrameCounter + idx) % 2 === 0)) {
+        const crewNowSec = performance.now() * 0.001;
+        applyFacialExpressionAndLipSync(
+          c.rig,
+          crewSpeaking ? 'determined' : isAimingAtZombie ? 'fierce' : 'tense',
+          crewSpeaking ? gameAudio.getVoiceMouthLevel() : 0,
+          crewNowSec
+        );
+      }
     });
   }
 
@@ -6658,7 +8874,7 @@ export class ApocalypseEngine {
 
     this.spatialZombieAudioTimer -= dt;
     if (this.spatialZombieAudioTimer <= 0) {
-      this.spatialZombieAudioTimer = 1.25 + Math.random() * 0.85;
+      this.spatialZombieAudioTimer = 0.88 + Math.random() * 0.72;
       this.updateSpatialZombieSound();
     }
 
@@ -6682,10 +8898,11 @@ export class ApocalypseEngine {
     const nightSpeedMult = isNight ? 1.24 : 1.0;
     const baseSightRange =
       (isNight ? 42 : 30) * (this.isCrouching && !this.activeVehicle ? 0.65 : 1.0);
-    const shadowsAllowed = !this.isSoftwareGl && this.settings.graphics !== 'low';
+    const shadowsAllowed = this.renderer.shadowMap.enabled;
 
-    // Track pack centroids & alert states for coordinated street horde behavior
-    const packAlerts = new Map<string, number>();
+    // Track pack centroids & alert states for coordinated street horde behavior (zero per-frame Map allocation)
+    const packAlerts = this.packAlertsMap;
+    packAlerts.clear();
     for (const z of this.zombies) {
       if (z.hordeGroupId && z.alertTimer > 0) {
         packAlerts.set(z.hordeGroupId, Math.max(packAlerts.get(z.hordeGroupId) || 0, z.alertTimer));
@@ -6709,10 +8926,16 @@ export class ApocalypseEngine {
       }
 
       const dPlayer = Math.hypot(this.playerX - z.x, this.playerZ - z.z);
+      const sameFloor = Math.abs(this.playerY - z.y) < 3.6;
       const dShelter = Math.hypot(z.x - -60, z.z - 60);
 
-      // Recycle ultra-distant idle city zombies (>170m away) into an active zone ahead of player
-      if (z.role !== 'shelter_raider' && z.archetype !== 'boss' && dPlayer > 170) {
+      // Recycle ultra-distant idle city zombies (>170m away) into an active zone ahead of player (never recycle indoor/rooftop zombies!)
+      if (
+        z.role !== 'shelter_raider' &&
+        z.role !== 'indoor_lurker' &&
+        z.archetype !== 'boss' &&
+        dPlayer > 170
+      ) {
         const aheadAngle = this.camYaw + Math.PI + (Math.random() - 0.5) * 1.4;
         const rDist = 62 + Math.random() * 42;
         const rx = THREE.MathUtils.clamp(this.playerX + Math.sin(aheadAngle) * rDist, -155, 155);
@@ -6838,18 +9061,35 @@ export class ApocalypseEngine {
         }
       } else {
         const isEscapeSwarm = Boolean(this.packedHordeId && z.hordeGroupId === this.packedHordeId);
-        const sightRange = isEscapeSwarm ? 115 : baseSightRange;
+        const sightRange =
+          z.role === 'indoor_lurker'
+            ? 22
+            : isEscapeSwarm
+              ? 115
+              : baseSightRange;
         if (isEscapeSwarm) {
           speedMod *= z.archetype === 'boss' ? 1.18 : 1.24;
         }
 
-        if (dPlayer < sightRange || (z.alertTimer > 0 && dPlayer < (isEscapeSwarm ? 120 : 65))) {
-          // Alerted or sees player / getaway car -> pursue in tight packed swarm!
+        if (
+          sameFloor &&
+          (dPlayer < sightRange || (z.alertTimer > 0 && dPlayer < (isEscapeSwarm ? 120 : 65)))
+        ) {
+          // Alerted or sees player / getaway car on same floor -> pursue!
           chasing = true;
           if (dPlayer < sightRange) {
+            if (z.alertTimer <= 0.2 && dPlayer < 26 && z.soundTimer <= 0) {
+              z.soundTimer = 4.2 + Math.random() * 3.5;
+              if (z.archetype === 'fast') {
+                gameAudio.playZombieSnarl();
+              } else {
+                gameAudio.playZombieGrowl(z.archetype === 'boss' || z.archetype === 'strong' || z.archetype === 'bloater');
+              }
+            }
             z.alertTimer = Math.max(z.alertTimer, isEscapeSwarm ? 25 : 10);
             if (z.hordeGroupId) packAlerts.set(z.hordeGroupId, isEscapeSwarm ? 25 : 12);
           }
+          if (z.soundTimer > 0) z.soundTimer -= dt;
           const tx = dPlayer < sightRange || !this.soundNoisePos ? this.playerX : this.soundNoisePos.x;
           const tz = dPlayer < sightRange || !this.soundNoisePos ? this.playerZ : this.soundNoisePos.z;
           const td = Math.hypot(tx - z.x, tz - z.z);
@@ -6860,6 +9100,21 @@ export class ApocalypseEngine {
           if (dPlayer < (z.archetype === 'boss' ? 2.8 : 1.9) && z.attackCooldown <= 0) {
             this.zombieAttackPlayer(z);
           }
+        } else if (z.role === 'indoor_lurker') {
+          // Creepy indoor / upper-floor zombie paces inside its building waiting to ambush!
+          z.wanderTimer -= dt;
+          if (z.wanderTimer <= 0) {
+            const distHome = Math.hypot(z.homeX - z.x, z.homeZ - z.z);
+            if (distHome > 6.5) {
+              z.wanderAngle = Math.atan2(z.homeX - z.x, z.homeZ - z.z) + (Math.random() - 0.5) * 0.6;
+            } else {
+              z.wanderAngle = Math.random() * Math.PI * 2;
+            }
+            z.wanderTimer = 2.0 + Math.random() * 3.2;
+          }
+          moveX = Math.sin(z.wanderAngle) * 0.32;
+          moveZ = Math.cos(z.wanderAngle) * 0.32;
+          z.rotY = z.wanderAngle;
         } else if (z.role === 'street_horde') {
           // Coordinated roaming city street horde marching in packs!
           z.wanderTimer -= dt;
@@ -6900,50 +9155,77 @@ export class ApocalypseEngine {
         const [sx, sz] = this.resolveCollision(
           z.x + z.staggerDirX * pushSpeed * dt,
           z.z + z.staggerDirZ * pushSpeed * dt,
-          0.55
+          0.55,
+          z.y
         );
         z.x = sx;
         z.z = sz;
-        z.rig.root.position.set(z.x, 0, z.z);
+        z.rig.root.position.set(z.x, z.y, z.z);
         z.rig.spineGroup.rotation.x = 0.22 - Math.sin((z.staggerTimer / 0.28) * Math.PI) * 0.42;
         z.rig.headGroup.rotation.x = -0.35;
         continue;
       }
 
-      const spd = z.speed * speedMod;
-      let nx = z.x + moveX * spd * dt;
-      let nz = z.z + moveZ * spd * dt;
+      const farWanderer =
+        !chasing &&
+        dPlayer > 62 &&
+        z.role !== 'shelter_raider' &&
+        z.archetype !== 'boss';
+      const stepFactor = farWanderer ? 2 : 1;
+      if (!farWanderer || (this.lodFrameCounter + i) % 2 === 0) {
+        const stepDt = dt * stepFactor;
+        const spd = z.speed * speedMod;
+        let nx = z.x + moveX * spd * stepDt;
+        let nz = z.z + moveZ * spd * stepDt;
 
-      // Non-breached shelter walls block zombies from clipping through the perimeter
-      const wallBlocks =
-        z.role !== 'shelter_raider' ||
-        !this.shelterAreas.breachedDirections.includes(z.approachDir || 'south');
-      if (wallBlocks && Math.hypot(nx - -60, nz - 60) < 13.8) {
-        const pushAngle = Math.atan2(nz - 60, nx - -60);
-        nx = -60 + Math.cos(pushAngle) * 14.0;
-        nz = 60 + Math.sin(pushAngle) * 14.0;
+        // Non-breached shelter walls block zombies from clipping through the perimeter
+        const wallBlocks =
+          z.role !== 'shelter_raider' ||
+          !this.shelterAreas.breachedDirections.includes(z.approachDir || 'south');
+        if (wallBlocks && z.y < 3 && Math.hypot(nx - -60, nz - 60) < 13.8) {
+          const pushAngle = Math.atan2(nz - 60, nx - -60);
+          nx = -60 + Math.cos(pushAngle) * 14.0;
+          nz = 60 + Math.sin(pushAngle) * 14.0;
+        }
+
+        const [cx, cz] = this.resolveCollision(nx, nz, 0.55, z.y);
+        z.x = cx;
+        z.z = cz;
       }
 
-      const [cx, cz] = this.resolveCollision(nx, nz, 0.55);
-      z.x = cx;
-      z.z = cz;
       const animRate = chasing
         ? z.archetype === 'fast'
-          ? 12.2
-          : z.archetype === 'bloater'
-            ? 5.6
-            : 8.5
+          ? 14.5
+          : z.archetype === 'special'
+            ? 12.0
+            : z.archetype === 'bloater'
+              ? 4.6
+              : 6.4
         : z.archetype === 'bloater'
-          ? 2.8
-          : 3.8;
+          ? 2.4
+          : 3.4;
       z.animPhase += dt * animRate;
-      z.rig.root.position.set(z.x, 0, z.z);
+
+      // Distance culling: hide distant zombies deep in horizon fog to save GPU draw calls & battery
+      const zCullDist =
+        this.isMobileDevice || this.settings.graphics === 'low'
+          ? 74
+          : this.settings.graphics === 'medium'
+            ? 98
+            : 128;
+      const zVisible = dPlayer < zCullDist || z.archetype === 'boss';
+      if (z.rig.root.visible !== zVisible) {
+        z.rig.root.visible = zVisible;
+      }
+      if (!zVisible) continue;
+
+      z.rig.root.position.set(z.x, z.y, z.z);
       z.rig.root.rotation.y = z.rotY;
 
       // 3-Tier LOD Animation & Shadow Throttling (silky FPS with dense city hordes!)
-      const lodStep = dPlayer < 34 ? 1 : dPlayer < 68 ? 2 : 4;
+      const lodStep = dPlayer < 30 ? 1 : dPlayer < 62 ? 2 : 4;
       if (shadowsAllowed && (this.lodFrameCounter + i) % 12 === 0) {
-        const wantShadow = dPlayer < 34;
+        const wantShadow = dPlayer < 20;
         if (z.shadowEnabled !== wantShadow) {
           z.shadowEnabled = wantShadow;
           if (z.rig.shadowMeshes) {
@@ -6986,14 +9268,120 @@ export class ApocalypseEngine {
           z.rig.rightElbow.rotation.x = -0.45 - Math.cos(z.animPhase) * 0.12;
           z.rig.headGroup.rotation.z = -Math.sin(z.animPhase * 0.5) * (isBloater ? 0.24 : 0.16);
         }
-        z.rig.spineGroup.rotation.x = isBloater ? 0.34 : 0.22;
+        z.rig.spineGroup.rotation.x =
+          z.archetype === 'fast' && chasing ? 0.44 : isBloater ? 0.34 : 0.22;
         z.rig.spineGroup.rotation.z = Math.sin(z.animPhase * 0.5) * (isBloater ? 0.22 : 0.11);
         z.rig.bodyGroup.position.y = Math.abs(lurchCos) * (isBloater ? 0.065 : chasing ? 0.048 : 0.022);
       }
     }
   }
 
+  /** Operates the rotating .50-cal mounted machine gun in open trucks (Raptor & Pickup) */
+  private updateVehicleMountedGun(v: VehicleEntity, dt: number) {
+    const turret = v.rig.turretGroup;
+    const barrelGrp = v.rig.turretBarrelGroup;
+    const muzzle = v.rig.turretMuzzle;
+    const flash = v.rig.turretFlash;
+    if (!turret || !barrelGrp || !muzzle) return;
+
+    if (this.vehicleTurretCooldown > 0) this.vehicleTurretCooldown -= dt;
+    if (this.vehicleTurretFlashTimer > 0) {
+      this.vehicleTurretFlashTimer -= dt;
+      if (this.vehicleTurretFlashTimer <= 0 && flash) {
+        flash.visible = false;
+      }
+    }
+
+    const manualFire = Boolean(
+      this.vehicleControlInput.fireTurret || this.mouseDown || this.keys.has('KeyF')
+    );
+    const hasCrewGunner = this.crew.some(
+      (c) => c.alive && c.inVehicleId === v.id && c.seatIndex === 1
+    );
+
+    // Find closest live zombie threat within 46m for target acquisition
+    let targetZ: ZombieEntity | null = null;
+    let bestD = 46;
+    for (const z of this.zombies) {
+      if (z.isDead) continue;
+      const d = Math.hypot(z.x - v.x, z.z - v.z);
+      if (d < bestD && Math.abs(z.y) < 6) {
+        bestD = d;
+        targetZ = z;
+      }
+    }
+
+    // Aim turret smoothly toward nearest zombie threat or camera forward direction
+    let desiredWorldYaw = v.rotY;
+    let desiredPitch = 0;
+    if (targetZ) {
+      desiredWorldYaw = Math.atan2(targetZ.x - v.x, targetZ.z - v.z);
+      const dy = targetZ.y + 1.15 - 2.35;
+      desiredPitch = THREE.MathUtils.clamp(-Math.atan2(dy, Math.max(2, bestD)), -0.25, 0.35);
+    } else if (manualFire) {
+      desiredWorldYaw = this.camYaw + Math.PI;
+      desiredPitch = THREE.MathUtils.clamp(-this.camPitch, -0.25, 0.35);
+    }
+
+    const targetLocalYaw = desiredWorldYaw - v.rotY;
+    const yawDiff = Math.atan2(
+      Math.sin(targetLocalYaw - turret.rotation.y),
+      Math.cos(targetLocalYaw - turret.rotation.y)
+    );
+    turret.rotation.y += yawDiff * Math.min(1, dt * 11);
+    barrelGrp.rotation.x = THREE.MathUtils.damp(barrelGrp.rotation.x, desiredPitch, 10, dt);
+
+    const shouldFire = manualFire || (hasCrewGunner && Boolean(targetZ) && bestD < 36);
+    if (!shouldFire || this.vehicleTurretCooldown > 0) return;
+
+    this.vehicleTurretCooldown = 0.115; // Punchy ~520 RPM heavy .50-cal cadence
+    this.vehicleTurretFlashTimer = 0.055;
+    if (flash) {
+      flash.visible = true;
+      flash.rotation.z = Math.random() * Math.PI * 2;
+    }
+
+    v.rig.root.updateMatrixWorld(true);
+    muzzle.getWorldPosition(_v1);
+
+    const worldAimYaw = v.rotY + turret.rotation.y;
+    const pitch = barrelGrp.rotation.x;
+    const spread = 0.025;
+    const dirX = Math.sin(worldAimYaw) * Math.cos(pitch) + (Math.random() - 0.5) * spread;
+    const dirY = -Math.sin(pitch) + (Math.random() - 0.5) * spread * 0.5;
+    const dirZ = Math.cos(worldAimYaw) * Math.cos(pitch) + (Math.random() - 0.5) * spread;
+    const len = Math.hypot(dirX, dirY, dirZ) || 1;
+    const speed = 132;
+
+    const projMesh = this.createRealBulletMesh('marksman');
+    projMesh.scale.setScalar(1.35);
+    projMesh.position.copy(_v1);
+    projMesh.lookAt(_v1.x + dirX, _v1.y + dirY, _v1.z + dirZ);
+    this.scene.add(projMesh);
+
+    this.projectiles.push({
+      mesh: projMesh,
+      x: _v1.x,
+      y: _v1.y,
+      z: _v1.z,
+      vx: (dirX / len) * speed,
+      vy: (dirY / len) * speed,
+      vz: (dirZ / len) * speed,
+      damage: 58,
+      life: 1.15,
+      fromPlayer: true,
+      pierce: true,
+    });
+
+    this.emitNoise(v.x, v.z, 52);
+    gameAudio.playHeavyMachineGunShot();
+    if (manualFire) {
+      this.cameraShake = Math.max(this.cameraShake, 0.08);
+    }
+  }
+
   private zombieAttackPlayer(z: ZombieEntity) {
+    if (this.playerTurned) return;
     if (!this.activeVehicle && this.dodgeTimer > 0) return;
     z.attackCooldown = z.archetype === 'fast' ? 0.85 : 1.25;
     if (z.archetype === 'boss' || z.archetype === 'strong') {
@@ -7006,17 +9394,54 @@ export class ApocalypseEngine {
     } else {
       const dmgMult = this.selectedCharId === 'mk' && this.abilityBuffTimer > 0 ? 0.5 : 1.0;
       this.playerHp = Math.max(0, this.playerHp - z.damage * dmgMult);
-      const biteChance = this.selectedCharId === 'patrice' ? 0.08 : 0.16;
-      if (!this.playerInfected && Math.random() < biteChance) {
-        this.playerInfected = true;
-        this.playerInfectionTimer = 240;
-        gameAudio.playInfectionWarning();
-        this.callbacks.onDialogue(
-          this.selectedCharId,
-          'Infected! I was scratched—find medicine or reach St. Mercy Central Hospital for the Antidote!'
-        );
+
+      // Zombies physically BITE players with screaming, visceral 3D blood spray & screen blood splatter!
+      const biteChance =
+        z.archetype === 'fast'
+          ? 0.62
+          : this.selectedCharId === 'patrice'
+            ? 0.36
+            : 0.52;
+      const isBite = Math.random() < biteChance;
+      const isFemale = ['maryjane', 'patrice', 'abigail', 'samantha'].includes(this.selectedCharId);
+
+      if (isBite) {
+        gameAudio.playPlayerBiteScream(isFemale);
+        this.spawnBloodSpray(this.playerX, this.playerY + 1.25, this.playerZ, 18);
+        this.biteBloodAlpha = 1.0;
+        this.cameraShake = Math.max(this.cameraShake, 0.56);
+
+        if (!this.playerInfected) {
+          this.playerInfected = true;
+          this.playerInfectionTimer = 120;
+          gameAudio.playInfectionWarning();
+          this.callbacks.onDialogue(
+            this.selectedCharId,
+            'AAAH! A zombie bit me! I am infected — find the Antidote cure at St. Mercy Hospital before I turn!'
+          );
+        }
+      } else {
+        // Non-bite claw strike still draws blood spray & brief crimson impact flash
+        this.spawnBloodSpray(this.playerX, this.playerY + 1.15, this.playerZ, 7);
+        this.biteBloodAlpha = Math.max(this.biteBloodAlpha, 0.45);
+        this.cameraShake = Math.max(this.cameraShake, 0.24);
       }
     }
+  }
+
+  /** Deals damage to a turned multiplayer teammate's zombie body & notifies server so killing them respawns them! */
+  private hitTurnedRemotePlayer(vis: RemoteVisual, damage: number, isCrit = false) {
+    if (!vis.turned) return;
+    this.hitMarkerSeq++;
+    this.hitMarkerCrit = isCrit;
+    this.spawnBloodSpray(vis.curX, isCrit ? 1.56 : 1.15, vis.curZ, isCrit ? 12 : 7);
+    if (isCrit) {
+      this.spawnImpactSparks(vis.curX, 1.56, vis.curZ, '#fde047');
+      gameAudio.playHeadshotCrit();
+    } else {
+      gameAudio.playBulletImpact('flesh');
+    }
+    this.callbacks.onDamageTurnedPlayer?.(vis.id, Math.max(1, Math.round(damage)));
   }
 
   private createRealBulletMesh(category: WeaponCategory): THREE.Group {
@@ -7155,8 +9580,8 @@ export class ApocalypseEngine {
         const cx = prevX + segDx * tClosest;
         const cy = prevY + (p.y - prevY) * tClosest;
         const cz = prevZ + segDz * tClosest;
-        if (Math.hypot(cx - z.x, cz - z.z) < hitR && cy > 0 && cy < 2.8) {
-          const isHeadshot = cy >= 1.44 * z.baseScale;
+        if (Math.hypot(cx - z.x, cz - z.z) < hitR && cy > z.y && cy < z.y + 2.8 * z.baseScale) {
+          const isHeadshot = cy >= z.y + 1.44 * z.baseScale;
           const dealt = isHeadshot ? p.damage * 2.0 : p.damage;
           this.damageZombie(z, dealt, p.vx, p.vz, false, isHeadshot);
           if (!fleshImpactSoundPlayed) {
@@ -7169,20 +9594,43 @@ export class ApocalypseEngine {
         }
       }
 
+      // Allow player bullets & mounted truck MG rounds to hit turned multiplayer teammates!
+      if (!hit && p.fromPlayer) {
+        for (const vis of this.remoteVisuals.values()) {
+          if (!vis.turned) continue;
+          const tClosest =
+            segLenSq > 0.0001
+              ? Math.max(
+                  0,
+                  Math.min(1, ((vis.curX - prevX) * segDx + (vis.curZ - prevZ) * segDz) / segLenSq)
+                )
+              : 1;
+          const cx = prevX + segDx * tClosest;
+          const cy = prevY + (p.y - prevY) * tClosest;
+          const cz = prevZ + segDz * tClosest;
+          if (Math.hypot(cx - vis.curX, cz - vis.curZ) < 1.05 && cy > 0 && cy < 2.6) {
+            const isHeadshot = cy >= 1.44;
+            const dealt = isHeadshot ? p.damage * 1.9 : p.damage;
+            this.hitTurnedRemotePlayer(vis, dealt, isHeadshot);
+            if (!p.pierce) {
+              hit = true;
+              break;
+            }
+          }
+        }
+      }
+
       if (!hit && p.y > 0) {
         for (const step of [0.34, 0.68, 1.0]) {
           const sx = prevX + segDx * step;
           const sy = prevY + (p.y - prevY) * step;
           const sz = prevZ + segDz * step;
-          for (const b of this.colliders) {
-            if (sx >= b.minX && sx <= b.maxX && sz >= b.minZ && sz <= b.maxZ && sy <= b.maxY) {
-              this.spawnImpactSparks(sx, sy, sz, '#fbbf24');
-              if (!p.isBuckshot || Math.random() < 0.35) {
-                gameAudio.playBulletImpact('concrete');
-              }
-              hit = true;
-              break;
+          if (this.isPointBlockedBySolidWall(sx, sy, sz)) {
+            this.spawnImpactSparks(sx, sy, sz, '#fbbf24');
+            if (!p.isBuckshot || Math.random() < 0.35) {
+              gameAudio.playBulletImpact('concrete');
             }
+            hit = true;
           }
           if (hit) break;
         }
@@ -7308,6 +9756,36 @@ export class ApocalypseEngine {
         vz: (Math.random() - 0.5) * 5.0,
         age: 0,
         maxAge: 0.34 + Math.random() * 0.16,
+      });
+    }
+  }
+
+  /** High-visibility crimson blood spray burst for zombie bites and violent impacts */
+  private spawnBloodSpray(x: number, y: number, z: number, count = 14) {
+    while (this.impactParticles.length >= 64) {
+      const oldest = this.impactParticles.shift();
+      if (oldest) this.scene.remove(oldest.mesh);
+    }
+    for (let i = 0; i < count; i++) {
+      const tierMats = i % 3 === 0 ? this.fleshDarkMats : this.fleshRedMats;
+      const mesh = new THREE.Mesh(this.impactParticleGeo, tierMats[0]);
+      mesh.position.set(
+        x + (Math.random() - 0.5) * 0.35,
+        y + (Math.random() - 0.5) * 0.35,
+        z + (Math.random() - 0.5) * 0.35
+      );
+      mesh.scale.setScalar(1.05 + Math.random() * 0.85);
+      this.scene.add(mesh);
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 2.0 + Math.random() * 5.5;
+      this.impactParticles.push({
+        mesh,
+        tierMats,
+        vx: Math.cos(ang) * spd,
+        vy: 1.4 + Math.random() * 3.8,
+        vz: Math.sin(ang) * spd,
+        age: 0,
+        maxAge: 0.42 + Math.random() * 0.28,
       });
     }
   }
@@ -7600,6 +10078,15 @@ export class ApocalypseEngine {
         }
       }
     }
+    // Blast AoE also hits turned multiplayer teammates!
+    for (const vis of this.remoteVisuals.values()) {
+      if (!vis.turned) continue;
+      const d = Math.hypot(vis.curX - x, vis.curZ - z);
+      if (d <= blastRadius) {
+        const falloff = 1 - (d / blastRadius) * 0.72;
+        this.hitTurnedRemotePlayer(vis, 300 * falloff, true);
+      }
+    }
   }
 
   private updateExplosions(dt: number) {
@@ -7698,11 +10185,12 @@ export class ApocalypseEngine {
           const [nx, nz] = this.resolveCollision(
             z.x + z.staggerDirX * slide,
             z.z + z.staggerDirZ * slide,
-            0.5
+            0.5,
+            z.y
           );
           z.x = nx;
           z.z = nz;
-          z.rig.root.position.set(z.x, 0, z.z);
+          z.rig.root.position.set(z.x, z.y, z.z);
         }
 
         const dirSign = z.fallType === 'forward' ? 1 : -1;
@@ -7782,14 +10270,40 @@ export class ApocalypseEngine {
       if (c.alive) blips.push({ x: c.x, z: c.z, kind: 'crew' });
     }
     for (const z of this.zombies) {
-      blips.push({ x: z.x, z: z.z, kind: z.archetype === 'boss' ? 'boss' : 'zombie' });
+      if (Math.abs(z.x - this.playerX) < 130 && Math.abs(z.z - this.playerZ) < 130) {
+        blips.push({ x: z.x, z: z.z, kind: z.archetype === 'boss' ? 'boss' : 'zombie' });
+      }
     }
+    const turnedTeammates: {
+      id: string;
+      username: string;
+      hp: number;
+      maxHp: number;
+      distance: number;
+    }[] = [];
     for (const vis of this.remoteVisuals.values()) {
-      blips.push({ x: vis.curX, z: vis.curZ, kind: 'remote' });
+      if (vis.turned) {
+        blips.push({
+          x: vis.curX,
+          z: vis.curZ,
+          kind: 'turned_player',
+          label: `TURNED: ${vis.username}`,
+        });
+        turnedTeammates.push({
+          id: vis.id,
+          username: vis.username,
+          hp: Math.max(0, Math.round(vis.turnedHp)),
+          maxHp: Math.max(1, Math.round(vis.turnedMaxHp)),
+          distance: Math.round(Math.hypot(vis.curX - this.playerX, vis.curZ - this.playerZ)),
+        });
+      } else {
+        blips.push({ x: vis.curX, z: vis.curZ, kind: 'remote' });
+      }
     }
+    turnedTeammates.sort((a, b) => a.distance - b.distance);
 
     const crewStatuses: CrewMemberStatus[] = this.crew.map((c) => {
-      const def = CHARACTERS.find((ch) => ch.id === c.id)!;
+      const def = CHARACTER_BY_ID.get(c.id)!;
       return {
         id: c.id,
         name: def.name,
@@ -7914,6 +10428,7 @@ export class ApocalypseEngine {
             seatIndex: Math.max(0, this.localSeatIndex),
             maxSeats: this.activeVehicle.maxSeats,
             occupants: [...this.activeVehicle.occupants],
+            hasMountedGun: this.activeVehicle.rig.hasMountedGun,
           }
         : null,
       nearbyPrompt: this.computeNearbyPrompt(),
@@ -7945,6 +10460,9 @@ export class ApocalypseEngine {
             };
           })()
         : null,
+      biteBloodAlpha: Number(this.biteBloodAlpha.toFixed(2)),
+      playerTurned: this.playerTurned,
+      turnedTeammates,
     });
   }
 
@@ -7968,35 +10486,23 @@ export class ApocalypseEngine {
   private tick = () => {
     if (this.disposed || this.tabHidden) return;
 
-    // Thermal frame-rate governor: caps 120Hz/144Hz displays to cool 60 FPS (or 45 FPS on mobile low)
+    // Smart VSync-Safe Frame-Rate Governor:
+    // - Never drop 60Hz VSync frames during Medium/High play (12.2ms threshold caps 120/144Hz displays to cool 60 FPS without 60Hz jitter skips!)
+    // - Idle menus & Low quality target steady 30 FPS (26.5ms cleanly skips every other 60Hz vsync frame)
     const nowMs = performance.now();
-    const minFrameMs = this.isMobileDevice ? (this.settings.graphics === 'low' ? 21.5 : 16.0) : 15.6;
+    const isIdleMenu = this.mode === 'menu' || this.mode === 'character_select' || this.mode === 'story_intro';
+    const minFrameMs = isIdleMenu || this.settings.graphics === 'low' ? 26.5 : 12.2;
     if (!this.isSoftwareGl && this.lastFrameTimeMs > 0) {
       const elapsedMs = nowMs - this.lastFrameTimeMs;
       if (elapsedMs < minFrameMs) {
         this.frameId = requestAnimationFrame(this.tick);
         return;
       }
-      // Smooth Dynamic Resolution Scaling (DRS) to prevent frame drops & device overheating
-      this.avgFrameMs = this.avgFrameMs * 0.92 + Math.min(60, elapsedMs) * 0.08;
-      this.drsSampleFrames++;
-      if (this.drsSampleFrames >= 45) {
-        this.drsSampleFrames = 0;
-        let nextScale = this.dynamicPixelScale;
-        if (this.avgFrameMs > 23.5 && nextScale > 0.72) {
-          nextScale = Math.max(0.72, nextScale - 0.08);
-        } else if (this.avgFrameMs < 16.2 && nextScale < 1.0) {
-          nextScale = Math.min(1.0, nextScale + 0.04);
-        }
-        if (Math.abs(nextScale - this.dynamicPixelScale) > 0.005) {
-          this.dynamicPixelScale = nextScale;
-          this.renderer.setPixelRatio(Math.max(0.75, this.baseTargetPixelRatio * this.dynamicPixelScale));
-        }
-      }
     }
     this.lastFrameTimeMs = nowMs;
+    this.renderFrameCounter++;
 
-    const dt = Math.min(0.08, this.clock.getDelta() || 0.016);
+    const dt = Math.min(0.05, this.clock.getDelta() || 0.016);
     this.grassWindUniform.value += dt;
 
     // Animate Patrolling Helicopter in every mode
@@ -8252,7 +10758,7 @@ export class ApocalypseEngine {
       this.updatePlaying(dt);
       this.hudEmitTimer -= dt;
       if (this.hudEmitTimer <= 0) {
-        this.hudEmitTimer = 0.12;
+        this.hudEmitTimer = 0.15;
         this.emitHudSnapshot();
       }
     }
@@ -8260,7 +10766,26 @@ export class ApocalypseEngine {
     this.objectiveBeacon.visible = this.mode === 'playing';
     this.objectiveBeacon.rotation.y += dt * 0.8;
 
+    // 30Hz Paced Shadow Map Updates across all modes: halves GPU shadow cost cleanly!
+    if (this.renderer.shadowMap.enabled && this.renderFrameCounter % 2 === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
     this.renderer.render(this.scene, this.camera);
+
+    // Measure actual CPU/WebGL submission work time for one-time thermal safety step-down (never oscillates)
+    if (!this.isSoftwareGl && !isIdleMenu && !this.thermalStepDownDone) {
+      const workMs = performance.now() - nowMs;
+      this.avgWorkMs = this.avgWorkMs * 0.94 + Math.min(50, workMs) * 0.06;
+      this.drsSampleFrames++;
+      if (this.drsSampleFrames >= 120) {
+        this.drsSampleFrames = 0;
+        if (this.avgWorkMs > 19.0) {
+          this.thermalStepDownDone = true;
+          this.renderer.setPixelRatio(Math.max(0.78, this.baseTargetPixelRatio * 0.82));
+        }
+      }
+    }
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -8272,28 +10797,37 @@ export class ApocalypseEngine {
   private applyGraphicsQuality(q: GameSettings['graphics']) {
     if (this.isSoftwareGl) {
       this.baseTargetPixelRatio = 1;
-      this.dynamicPixelScale = 1.0;
+      this.thermalStepDownDone = true;
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
+      this.camera.far = 300;
+      this.camera.updateProjectionMatrix();
       return;
     }
     const dpr = window.devicePixelRatio || 1;
     if (q === 'low') {
-      this.baseTargetPixelRatio = Math.min(dpr, 1.0);
+      this.baseTargetPixelRatio = Math.min(dpr, this.isMobileDevice ? 0.88 : 1.0);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
+      this.camera.far = 250;
     } else if (q === 'medium' || this.isMobileDevice) {
-      this.baseTargetPixelRatio = Math.min(dpr, this.isMobileDevice ? (q === 'high' ? 1.2 : 1.0) : 1.3);
+      this.baseTargetPixelRatio = Math.min(dpr, this.isMobileDevice ? (q === 'high' ? 1.08 : 0.95) : 1.18);
       const enableShadows = !this.isMobileDevice;
       this.renderer.shadowMap.enabled = enableShadows;
       this.sunLight.castShadow = enableShadows;
+      this.camera.far = this.isMobileDevice ? 275 : 320;
     } else {
-      this.baseTargetPixelRatio = Math.min(dpr, 1.6);
+      this.baseTargetPixelRatio = Math.min(dpr, 1.38);
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
+      this.camera.far = 400;
     }
-    this.dynamicPixelScale = 1.0;
+    this.camera.updateProjectionMatrix();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.thermalStepDownDone = false;
+    this.avgWorkMs = 8.0;
+    this.drsSampleFrames = 0;
     this.renderer.setPixelRatio(this.baseTargetPixelRatio);
   }
 
@@ -8378,6 +10912,8 @@ export class ApocalypseEngine {
       if (!this.pointerLocked && !this.settings.mobileControls) {
         this.renderer.domElement.requestPointerLock?.();
       }
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
       this.mouseDown = true;
       this.semiAutoFired = false;
       this.tryFireWeapon();
@@ -8736,15 +11272,24 @@ export class ApocalypseEngine {
     const aimMult = this.isAiming ? this.settings.aimSensitivity : 1.0;
     const sens = 0.0024 * this.settings.sensitivity * aimMult;
     if (this.pointerLocked) {
-      this.camYaw -= e.movementX * sens;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, -0.45, 1.05);
-    } else if (this.draggingLook) {
+      const dYaw = e.movementX * sens;
+      const dPitch = e.movementY * sens;
+      this.camYaw -= dYaw;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dPitch, -0.55, 1.12);
+      this.aimSwayYaw = THREE.MathUtils.clamp(this.aimSwayYaw + dYaw * 1.2, -0.24, 0.24);
+      this.aimSwayPitch = THREE.MathUtils.clamp(this.aimSwayPitch + dPitch * 1.2, -0.22, 0.22);
+    } else if (this.draggingLook || this.mouseDown) {
       const dx = e.clientX - this.lastPointerX;
       const dy = e.clientY - this.lastPointerY;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.camYaw -= dx * sens * 1.4;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens * 1.4, -0.45, 1.05);
+      const dYaw = dx * sens * 1.45;
+      const dPitch = dy * sens * 1.45;
+      this.camYaw -= dYaw;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dPitch, -0.55, 1.12);
+      this.aimSwayYaw = THREE.MathUtils.clamp(this.aimSwayYaw + dYaw * 1.2, -0.24, 0.24);
+      this.aimSwayPitch = THREE.MathUtils.clamp(this.aimSwayPitch + dPitch * 1.2, -0.22, 0.22);
+      if (this.mouseDown) this.aimHoldTimer = Math.max(this.aimHoldTimer, 0.5);
     }
   };
 
@@ -8753,6 +11298,11 @@ export class ApocalypseEngine {
       this.draggingLook = true;
       this.lastPointerX = e.touches[0].clientX;
       this.showcaseAutoSpinPaused = 5.0;
+    } else if (this.mode === 'playing' && !this.settings.mobileControls && this.canvasTouchId === null && e.changedTouches.length > 0) {
+      const touch = e.changedTouches[0];
+      this.canvasTouchId = touch.identifier;
+      this.lastPointerX = touch.clientX;
+      this.lastPointerY = touch.clientY;
     }
   };
 
@@ -8762,12 +11312,32 @@ export class ApocalypseEngine {
       this.lastPointerX = e.touches[0].clientX;
       this.showcaseAngle += dx * 0.012;
       this.showcaseAutoSpinPaused = 5.0;
+    } else if (this.mode === 'playing' && !this.settings.mobileControls && this.canvasTouchId !== null) {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === this.canvasTouchId) {
+          const dx = t.clientX - this.lastPointerX;
+          const dy = t.clientY - this.lastPointerY;
+          this.lastPointerX = t.clientX;
+          this.lastPointerY = t.clientY;
+          this.applyTouchLookDelta(dx, dy);
+          break;
+        }
+      }
     }
   };
 
-  private onTouchEnd = () => {
+  private onTouchEnd = (e: TouchEvent) => {
     if (this.mode === 'character_select') {
       this.draggingLook = false;
+    }
+    if (this.canvasTouchId !== null) {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === this.canvasTouchId) {
+          this.canvasTouchId = null;
+          break;
+        }
+      }
     }
   };
 

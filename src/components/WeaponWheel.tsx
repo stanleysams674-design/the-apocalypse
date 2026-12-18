@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Crosshair, Lock, Shield, X } from 'lucide-react';
+import { Lock, X } from 'lucide-react';
 import { EQUIPMENT, WEAPON_COSMETICS } from '../game/data';
 import { WeaponCosmeticId } from '../game/types';
 
@@ -28,69 +28,31 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = ({
     WEAPON_COSMETICS.find((c) => c.id === (weaponCosmetics[previewEq.id] || 'matte_black')) ||
     WEAPON_COSMETICS[0];
 
-  const count = EQUIPMENT.length;
-  const radius = 148;
-
   return (
     <div
-      className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 select-none"
-      onClick={onClose}
+      className="fixed top-12 right-2.5 z-30 w-[238px] sm:w-[264px] max-h-[64vh] flex flex-col bg-[#0b1017]/94 border border-white/20 rounded-xl shadow-2xl pointer-events-auto select-none overflow-hidden"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
     >
-      <div
-        className="relative w-[380px] h-[380px] sm:w-[440px] sm:h-[440px] scale-[0.76] sm:scale-95 md:scale-100 flex items-center justify-center"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Radial SVG ring sectors */}
-        <svg
-          viewBox="0 0 420 420"
-          className="absolute inset-0 w-full h-full pointer-events-none"
+      {/* Compact Header with Close Button */}
+      <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
+        <span className="font-display text-xs font-bold tracking-wider uppercase text-white">
+          Weapons
+        </span>
+        <button
+          onClick={onClose}
+          aria-label="Close Weapons"
+          className="w-6 h-6 rounded-md bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
         >
-          <circle
-            cx="210"
-            cy="210"
-            r="196"
-            fill="#0b0f14"
-            fillOpacity="0.92"
-            stroke="rgba(255,255,255,0.14)"
-            strokeWidth="1.5"
-          />
-          <circle
-            cx="210"
-            cy="210"
-            r="90"
-            fill="#111720"
-            stroke="rgba(245,158,11,0.35)"
-            strokeWidth="1.5"
-          />
-          {EQUIPMENT.map((eq, i) => {
-            const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-            const sepAngle = angle - Math.PI / count;
-            const x1 = 210 + Math.cos(sepAngle) * 90;
-            const y1 = 210 + Math.sin(sepAngle) * 90;
-            const x2 = 210 + Math.cos(sepAngle) * 196;
-            const y2 = 210 + Math.sin(sepAngle) * 196;
-            return (
-              <line
-                key={`sep_${eq.id}`}
-                x1={x1}
-                y1={y1}
-                x2={x2}
-                y2={y2}
-                stroke="rgba(255,255,255,0.12)"
-                strokeWidth="1"
-              />
-            );
-          })}
-        </svg>
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
-        {/* 6 Weapon Slots around the radial ring */}
+      {/* Compact 2-Column Weapon Grid */}
+      <div className="p-2 grid grid-cols-2 gap-1.5 overflow-y-auto">
         {EQUIPMENT.map((eq, idx) => {
-          const angle = (idx / count) * Math.PI * 2 - Math.PI / 2;
-          const x = Math.cos(angle) * radius;
-          const y = Math.sin(angle) * radius;
           const owned = ownedEquipment.includes(eq.id);
           const active = eq.id === equippedWeaponId;
-          const hovered = eq.id === hoveredId;
           const lvl = weaponLevels[eq.id] || 1;
           const cos =
             WEAPON_COSMETICS.find((c) => c.id === (weaponCosmetics[eq.id] || 'matte_black')) ||
@@ -102,80 +64,56 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = ({
               onMouseEnter={() => setHoveredId(eq.id)}
               onFocus={() => setHoveredId(eq.id)}
               onClick={() => {
-                if (!owned) return;
+                if (!owned) {
+                  setHoveredId(eq.id);
+                  return;
+                }
                 onSelectWeapon(eq.id);
                 onClose();
               }}
-              style={{
-                transform: `translate(${x}px, ${y}px)`,
-              }}
-              className={`absolute w-[108px] sm:w-[118px] px-2.5 py-2 rounded-md border text-left transition-colors ${
+              className={`px-2 py-1.5 rounded-lg border text-left transition-colors ${
                 !owned
-                  ? 'bg-[#10151b]/95 border-white/10 text-slate-500 cursor-not-allowed'
+                  ? 'bg-[#10161e] border-white/10 text-slate-500 cursor-not-allowed'
                   : active
-                    ? 'bg-amber-600/25 border-amber-400 text-white cursor-pointer'
-                    : hovered
-                      ? 'bg-[#1b2430] border-amber-400/70 text-white cursor-pointer'
-                      : 'bg-[#131a22] border-white/15 text-slate-200 hover:border-amber-400/60 cursor-pointer'
+                    ? 'bg-amber-500/25 border-amber-400 text-white cursor-pointer'
+                    : 'bg-[#141c26] border-white/12 text-slate-200 hover:border-amber-400/65 hover:bg-[#1a2431] cursor-pointer'
               }`}
             >
-              <div className="flex items-center justify-between text-[10px] font-mono-nums">
-                <span className="font-bold text-amber-400">[{idx + 1}]</span>
+              <div className="flex items-center justify-between text-[10px] font-mono-nums leading-none">
+                <span className={active ? 'font-bold text-amber-300' : 'font-semibold text-amber-400/90'}>
+                  {idx + 1}
+                </span>
                 {owned ? (
                   <span className="flex items-center gap-1">
                     <span
-                      className="w-2.5 h-2.5 rounded-sm border border-white/30 inline-block"
+                      className="w-2 h-2 rounded-[2px] border border-white/30 inline-block"
                       style={{ backgroundColor: cos.primaryColor }}
                     />
                     <span className="text-slate-400">T{lvl}</span>
                   </span>
                 ) : (
-                  <Lock className="w-3 h-3 text-slate-500" />
+                  <Lock className="w-2.5 h-2.5 text-slate-500" />
                 )}
               </div>
-              <div className="font-display text-sm font-bold leading-tight mt-0.5 truncate">
+              <div className="font-display text-xs font-bold leading-tight mt-1 truncate">
                 {eq.shortName}
               </div>
-              <div className="text-[10px] text-slate-400 uppercase tracking-wider truncate">
-                {eq.caliberLabel}
+              <div className="text-[9px] text-slate-400 truncate mt-0.5">
+                {owned ? eq.caliberLabel : `$${eq.cost} in Bag`}
               </div>
             </button>
           );
         })}
+      </div>
 
-        {/* Center Weapon Telemetry Hub */}
-        <div className="relative z-10 w-[166px] h-[166px] rounded-full flex flex-col items-center justify-center text-center px-3">
-          <div className="text-[10px] uppercase tracking-widest text-amber-400 font-semibold">
-            {previewEq.category}
-          </div>
-          <div className="font-display text-base font-bold text-white leading-tight mt-0.5">
-            {previewEq.shortName}
-          </div>
-          <div className="text-[11px] font-mono-nums text-slate-300 mt-1">
-            DMG {Math.round(previewEq.damage * (1 + (previewLvl - 1) * 0.25))} · RNG {previewEq.range}m
-          </div>
-          <div className="text-[10px] text-slate-400 mt-0.5">
-            {previewOwned
-              ? `${previewCos.name} · Tier ${previewLvl}`
-              : `Locked · Unlock in Armory ($${previewEq.cost})`}
-          </div>
-          <button
-            onClick={onClose}
-            className="mt-2 px-2.5 py-1 rounded bg-[#1b232e] hover:bg-[#263140] border border-white/15 text-[10px] text-slate-300 flex items-center gap-1 cursor-pointer"
-          >
-            <X className="w-3 h-3" /> Close
-          </button>
-        </div>
-
-        {/* Bottom quick legend */}
-        <div className="absolute -bottom-9 left-1/2 -translate-x-1/2 flex items-center gap-3 px-3 py-1 bg-[#0e1318] border border-white/15 rounded text-[11px] text-slate-300 whitespace-nowrap">
-          <span className="flex items-center gap-1">
-            <Crosshair className="w-3 h-3 text-amber-400" /> Click weapon or press 1-6
-          </span>
-          <span className="flex items-center gap-1 text-slate-400">
-            <Shield className="w-3 h-3" /> Upgrade & paint in Bag
-          </span>
-        </div>
+      {/* Slim 1-Line Selected Weapon Info Strip */}
+      <div className="px-3 py-1.5 bg-[#080c12] border-t border-white/10 flex items-center justify-between gap-2 text-[10px] text-slate-300">
+        <span className="font-semibold text-white truncate">{previewEq.shortName}</span>
+        <span className="font-mono-nums text-slate-400 whitespace-nowrap shrink-0">
+          {previewOwned
+            ? `DMG ${Math.round(previewEq.damage * (1 + (previewLvl - 1) * 0.25))} · ${previewEq.range}m · ${previewCos.name}`
+            : `Locked · $${previewEq.cost}`}
+        </span>
       </div>
     </div>
   );

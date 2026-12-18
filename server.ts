@@ -18,6 +18,9 @@ interface RoomPlayer {
   hp: number;
   maxHp: number;
   infected: boolean;
+  turned: boolean;
+  turnedHp: number;
+  turnedMaxHp: number;
   inVehicleId: string | null;
   seatIndex: number;
   speaking: boolean;
@@ -67,11 +70,19 @@ const INITIAL_ROOM_VEHICLES: Omit<
   ServerVehicleState,
   'speed' | 'steeringAngle' | 'fuel' | 'durability' | 'handbrake' | 'driverId' | 'driverName' | 'occupants'
 >[] = [
-  { id: 'veh_pickup', x: -45, z: 54, rotY: Math.PI / 2, maxSeats: 5 },
-  { id: 'veh_sedan', x: -24, z: -24, rotY: 0, maxSeats: 4 },
-  { id: 'veh_van', x: 16, z: 70, rotY: -Math.PI / 2, maxSeats: 4 },
-  { id: 'veh_offroad', x: 52, z: -52, rotY: Math.PI, maxSeats: 4 },
-  { id: 'veh_ambulance', x: 88, z: -76, rotY: 0, maxSeats: 4 },
+  // Outpost Haven Shelter Mission-Ready Fleet
+  { id: 'veh_raptor_base', x: -43, z: 54, rotY: Math.PI / 2, maxSeats: 6 },
+  { id: 'veh_suv_base', x: -43, z: 62, rotY: Math.PI / 2, maxSeats: 6 },
+  { id: 'veh_muscle_base', x: -43, z: 70, rotY: Math.PI / 2, maxSeats: 6 },
+  // City Streets, Dealership, Train Station & Medical District Fleet
+  { id: 'veh_sedan', x: -24, z: -24, rotY: 0, maxSeats: 6 },
+  { id: 'veh_pickup', x: -16, z: -48, rotY: Math.PI / 2, maxSeats: 6 },
+  { id: 'veh_van', x: 16, z: 70, rotY: -Math.PI / 2, maxSeats: 6 },
+  { id: 'veh_offroad', x: 52, z: -52, rotY: Math.PI, maxSeats: 6 },
+  { id: 'veh_raptor_dealer', x: 64, z: -52, rotY: Math.PI, maxSeats: 6 },
+  { id: 'veh_police', x: 66, z: 32, rotY: -Math.PI / 2, maxSeats: 6 },
+  { id: 'veh_ambulance', x: 88, z: -76, rotY: 0, maxSeats: 6 },
+  { id: 'veh_suv_station', x: 10, z: 112, rotY: Math.PI / 2, maxSeats: 6 },
 ];
 
 function createRoomVehicles(): Map<string, ServerVehicleState> {
@@ -115,6 +126,9 @@ function serializePlayer(p: RoomPlayer) {
     hp: p.hp,
     maxHp: p.maxHp,
     infected: p.infected,
+    turned: p.turned,
+    turnedHp: p.turnedHp,
+    turnedMaxHp: p.turnedMaxHp,
     inVehicleId: p.inVehicleId,
     seatIndex: p.seatIndex,
     speaking: p.speaking,
@@ -191,7 +205,9 @@ function removePlayerFromVehicles(room: RoomState, playerId: string, player?: Ro
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '256kb' }));
 
   // REST API: list public multiplayer rooms
   app.get('/api/rooms', (_req, res) => {
@@ -223,7 +239,25 @@ async function startServer() {
     }
   });
 
+  const aliveSockets = new WeakMap<WebSocket, boolean>();
+  const wsHeartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (aliveSockets.get(client) === false) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.set(client, false);
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    }
+  }, 30000);
+
   wss.on('connection', (ws) => {
+    aliveSockets.set(ws, true);
+    ws.on('pong', () => {
+      aliveSockets.set(ws, true);
+    });
     const playerId = `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     let currentRoom: RoomState | null = null;
 
@@ -299,6 +333,9 @@ async function startServer() {
           hp: 100,
           maxHp: 100,
           infected: false,
+          turned: false,
+          turnedHp: 0,
+          turnedMaxHp: 220,
           inVehicleId: null,
           seatIndex: -1,
           speaking: false,
@@ -479,14 +516,16 @@ async function startServer() {
         if (Number.isFinite(nextY)) self.y = nextY;
         if (Number.isFinite(nextZ)) self.z = nextZ;
         if (Number.isFinite(nextRotY)) self.rotY = nextRotY;
-        if (Number.isFinite(nextMaxHp) && nextMaxHp >= 1) self.maxHp = nextMaxHp;
-        if (Number.isFinite(nextHp)) self.hp = Math.max(0, Math.min(self.maxHp, nextHp));
-        self.infected = Boolean(msg.infected);
-        self.inVehicleId = msg.inVehicleId ? String(msg.inVehicleId) : null;
-        if (Number.isFinite(Number(msg.seatIndex))) {
-          self.seatIndex = Number(msg.seatIndex);
-        } else if (!self.inVehicleId) {
-          self.seatIndex = -1;
+        if (!self.turned) {
+          if (Number.isFinite(nextMaxHp) && nextMaxHp >= 1) self.maxHp = nextMaxHp;
+          if (Number.isFinite(nextHp)) self.hp = Math.max(0, Math.min(self.maxHp, nextHp));
+          self.infected = Boolean(msg.infected);
+          self.inVehicleId = msg.inVehicleId ? String(msg.inVehicleId) : null;
+          if (Number.isFinite(Number(msg.seatIndex))) {
+            self.seatIndex = Number(msg.seatIndex);
+          } else if (!self.inVehicleId) {
+            self.seatIndex = -1;
+          }
         }
         self.speaking = Boolean(msg.speaking);
         if (msg.characterId) self.characterId = String(msg.characterId);
@@ -498,6 +537,88 @@ async function startServer() {
           },
           playerId
         );
+        return;
+      }
+
+      if (type === 'player:turned') {
+        if (!self.turned) {
+          self.turned = true;
+          self.infected = true;
+          self.hp = 0;
+          self.turnedMaxHp = 220;
+          self.turnedHp = 220;
+          removePlayerFromVehicles(currentRoom, playerId, self);
+          broadcastToRoom(currentRoom, {
+            type: 'player:turned',
+            playerId,
+            username: self.username,
+            x: self.x,
+            z: self.z,
+          });
+          broadcastToRoom(currentRoom, {
+            type: 'player:state',
+            player: serializePlayer(self),
+          });
+          broadcastToRoom(currentRoom, {
+            type: 'chat:message',
+            id: `sys_${Date.now().toString(36)}`,
+            playerId: 'system',
+            username: 'ALERT',
+            characterId: self.characterId,
+            text: `${self.username} turned into a ZOMBIE! Find and eliminate them so they can respawn!`,
+            timestamp: Date.now(),
+          });
+        }
+        return;
+      }
+
+      if (type === 'player:damage_turned') {
+        const targetId = String(msg.targetId || '');
+        const rawDamage = Number(msg.damage);
+        if (!targetId || targetId === playerId || !Number.isFinite(rawDamage) || rawDamage <= 0) {
+          return;
+        }
+        const target = currentRoom.players.get(targetId);
+        if (!target || !target.turned) return;
+
+        const dmg = Math.max(1, Math.min(500, Math.round(rawDamage)));
+        target.turnedHp = Math.max(0, target.turnedHp - dmg);
+
+        if (target.turnedHp <= 0) {
+          // Server-authoritative respawn: once teammates kill their turned zombie body, they respawn cured at base!
+          target.turned = false;
+          target.infected = false;
+          target.turnedHp = 0;
+          target.hp = target.maxHp;
+          target.x = -60;
+          target.y = 0;
+          target.z = 62.5;
+          broadcastToRoom(currentRoom, {
+            type: 'player:turned_killed',
+            targetId: target.id,
+            targetName: target.username,
+            killerId: playerId,
+            killerName: self.username,
+          });
+          broadcastToRoom(currentRoom, {
+            type: 'player:state',
+            player: serializePlayer(target),
+          });
+          broadcastToRoom(currentRoom, {
+            type: 'chat:message',
+            id: `sys_${Date.now().toString(36)}`,
+            playerId: 'system',
+            username: 'ALERT',
+            characterId: self.characterId,
+            text: `${self.username} eliminated turned teammate ${target.username}! Respawning at Outpost Haven.`,
+            timestamp: Date.now(),
+          });
+        } else {
+          broadcastToRoom(currentRoom, {
+            type: 'player:state',
+            player: serializePlayer(target),
+          });
+        }
         return;
       }
 
@@ -632,16 +753,36 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`) && !filePath.endsWith('.mp3')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
- 
+
   const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`THE APOCALYPSE server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const gracefulShutdown = () => {
+    clearInterval(wsHeartbeat);
+    wss.close();
+    server.close(() => process.exit(0));
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
 }
 
 startServer();

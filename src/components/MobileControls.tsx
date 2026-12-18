@@ -30,6 +30,7 @@ interface MobileControlsProps {
   onInteract: () => void;
   onSwitchWeapon: () => void;
   onOpenWeaponWheel: () => void;
+  weaponWheelOpen?: boolean;
   onThrowGrenade?: () => void;
   grenadeCount?: number;
   onOpenInventory: () => void;
@@ -122,16 +123,19 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onToggleCrouch,
   onInteract,
   onOpenWeaponWheel,
+  weaponWheelOpen = false,
   onThrowGrenade,
   grenadeCount = 0,
 }) => {
   const [selectedControl, setSelectedControl] = useState<MobileControlId>('fire');
   const [sprinting, setSprinting] = useState(false);
   const [firingPressed, setFiringPressed] = useState(false);
+  const [fireDragOffset, setFireDragOffset] = useState({ x: 0, y: 0 });
   const [joyVisual, setJoyVisual] = useState({ x: 0, y: 0 });
   const joyOriginRef = useRef<{ x: number; y: number } | null>(null);
   const joyVecRef = useRef({ x: 0, y: 0 });
   const lookPointerRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const firePointerRef = useRef<{ id: number; x: number; y: number; startX: number; startY: number } | null>(null);
   const dragControlRef = useRef<{ id: MobileControlId; pointerId: number } | null>(null);
 
   const safeLayout = (id: MobileControlId) =>
@@ -351,42 +355,85 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </button>
       )}
 
-      {/* 3. FIRE Button */}
+      {/* 3. FIRE + DRAG-TO-AIM Button (slide finger while shooting to point the gun!) */}
       {renderPositioned(
         'fire',
         <button
           onPointerDown={(e) => {
             if (customizing) return;
             e.stopPropagation();
+            firePointerRef.current = {
+              id: e.pointerId,
+              x: e.clientX,
+              y: e.clientY,
+              startX: e.clientX,
+              startY: e.clientY,
+            };
+            try {
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            } catch {
+              // ignore if synthetic pointer
+            }
             setFiringPressed(true);
+            setFireDragOffset({ x: 0, y: 0 });
             onFire(true);
+          }}
+          onPointerMove={(e) => {
+            if (customizing || !firePointerRef.current || firePointerRef.current.id !== e.pointerId) return;
+            e.stopPropagation();
+            const dx = e.clientX - firePointerRef.current.x;
+            const dy = e.clientY - firePointerRef.current.y;
+            firePointerRef.current.x = e.clientX;
+            firePointerRef.current.y = e.clientY;
+            if (dx !== 0 || dy !== 0) {
+              onTouchLook(dx, dy);
+            }
+            // Subtle tactile directional feedback on the fire icon
+            const ox = e.clientX - firePointerRef.current.startX;
+            const oy = e.clientY - firePointerRef.current.startY;
+            const dist = Math.hypot(ox, oy);
+            const maxShift = 8;
+            const scale = dist > maxShift ? maxShift / dist : 1;
+            setFireDragOffset({ x: ox * scale, y: oy * scale });
           }}
           onPointerUp={(e) => {
             if (customizing) return;
             e.stopPropagation();
+            if (firePointerRef.current?.id === e.pointerId) {
+              try {
+                (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              firePointerRef.current = null;
+            }
             setFiringPressed(false);
+            setFireDragOffset({ x: 0, y: 0 });
             onFire(false);
           }}
-          onPointerLeave={() => {
+          onPointerCancel={(e) => {
             if (!customizing) {
+              if (firePointerRef.current?.id === e.pointerId) {
+                firePointerRef.current = null;
+              }
               setFiringPressed(false);
+              setFireDragOffset({ x: 0, y: 0 });
               onFire(false);
             }
           }}
-          onPointerCancel={() => {
-            if (!customizing) {
-              setFiringPressed(false);
-              onFire(false);
-            }
-          }}
-          aria-label="Fire Weapon"
-          className={`w-18 h-18 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors shadow-lg ${
+          aria-label="Fire and Drag to Aim"
+          className={`w-18 h-18 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors shadow-lg touch-none ${
             firingPressed
-              ? 'bg-amber-600/85 border-amber-200 text-white scale-95'
+              ? 'bg-amber-600/85 border-amber-200 text-white'
               : 'bg-black/45 border-white/70 text-white'
           }`}
         >
-          <BulletFireIcon />
+          <span
+            className="pointer-events-none inline-flex items-center justify-center"
+            style={{ transform: `translate(${fireDragOffset.x}px, ${fireDragOffset.y}px)` }}
+          >
+            <BulletFireIcon />
+          </span>
         </button>,
         'z-20'
       )}
@@ -486,18 +533,22 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           </button>
         )}
 
-      {/* 9. ON-DEMAND WEAPON WHEEL Button (Single clean button to open weapons when needed) */}
+      {/* 9. ON-DEMAND WEAPONS TOGGLE Button (Opens and closes compact Weapons drawer) */}
       {renderPositioned(
         'weaponWheel',
         <button
           onClick={() => {
             if (!customizing) onOpenWeaponWheel();
           }}
-          aria-label="Open Weapons"
-          className="w-11 h-11 rounded-full bg-black/36 active:bg-amber-600/75 border-2 border-amber-400/55 text-amber-300 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer"
+          aria-label={weaponWheelOpen ? 'Close Weapons' : 'Open Weapons'}
+          className={`w-11 h-11 rounded-full border-2 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer transition-colors ${
+            weaponWheelOpen
+              ? 'bg-amber-500/90 border-amber-200 text-[#090c10]'
+              : 'bg-black/36 active:bg-amber-600/75 border-amber-400/55 text-amber-300'
+          }`}
         >
           <Target className="w-4 h-4" />
-          <span>GUNS</span>
+          <span>{weaponWheelOpen ? 'CLOSE' : 'GUNS'}</span>
         </button>
       )}
 

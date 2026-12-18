@@ -254,35 +254,160 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
   const hasQuickConsumables = medkitQty > 0 || waterQty > 0 || foodQty > 0 || grenadeQty > 0;
 
+  const formatCountdown = (sec: number) => {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${r.toString().padStart(2, '0')}`;
+  };
+
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
+      {/* Visceral Zombie Bite Blood Splatter & Crimson Trauma Screen Overlay */}
+      {hud.biteBloodAlpha > 0.02 && (
+        <div
+          className="fixed inset-0 pointer-events-none z-20 transition-opacity duration-100"
+          style={{ opacity: Math.min(1, hud.biteBloodAlpha) }}
+          aria-hidden="true"
+        >
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                'radial-gradient(circle at center, transparent 38%, rgba(145, 10, 18, 0.45) 72%, rgba(92, 4, 10, 0.88) 100%)',
+            }}
+          />
+          <svg
+            viewBox="0 0 1000 600"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full"
+          >
+            {/* Top-left & bottom-left organic crimson bite blood splatter droplets */}
+            <g fill="#991b1b" fillOpacity="0.72">
+              <circle cx="84" cy="78" r="24" />
+              <circle cx="118" cy="54" r="10" />
+              <circle cx="52" cy="118" r="14" />
+              <ellipse cx="86" cy="112" rx="7" ry="26" />
+              <circle cx="152" cy="96" r="6" />
+              <circle cx="96" cy="520" r="28" />
+              <circle cx="144" cy="548" r="13" />
+              <circle cx="56" cy="482" r="11" />
+              <ellipse cx="96" cy="554" rx="9" ry="24" />
+            </g>
+            {/* Top-right & bottom-right arterial splatter arcs */}
+            <g fill="#7f1d1d" fillOpacity="0.78">
+              <circle cx="912" cy="86" r="26" />
+              <circle cx="870" cy="64" r="11" />
+              <circle cx="944" cy="132" r="15" />
+              <ellipse cx="914" cy="126" rx="8" ry="28" />
+              <circle cx="896" cy="516" r="30" />
+              <circle cx="846" cy="542" r="12" />
+              <circle cx="938" cy="472" r="14" />
+              <circle cx="820" cy="508" r="6" />
+            </g>
+            {/* Fine arterial droplets along top & bottom edges */}
+            <g fill="#dc2626" fillOpacity="0.62">
+              <circle cx="310" cy="32" r="8" />
+              <circle cx="332" cy="48" r="4" />
+              <circle cx="688" cy="28" r="9" />
+              <circle cx="662" cy="46" r="5" />
+              <circle cx="445" cy="574" r="10" />
+              <circle cx="578" cy="566" r="8" />
+            </g>
+          </svg>
+        </div>
+      )}
+
       {/* Subtle Infection Border Vignette */}
-      {(hud.infected || infectedCrew) && (
+      {(hud.infected || infectedCrew) && !hud.playerTurned && (
         <div className="fixed inset-0 pointer-events-none border-4 border-emerald-500/45" />
       )}
 
-      {/* Boss Health Bar (slim top bar only when fighting a boss) */}
-      {hud.nearbyBoss && (
-        <div className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 w-[min(60vw,280px)] bg-[#0e1318]/85 border border-red-500/65 rounded px-2.5 py-1 pointer-events-none">
-          <div className="flex items-center justify-between text-[10px] mb-0.5">
-            <span className="flex items-center gap-1 font-display font-bold tracking-wider text-red-400 uppercase">
-              <Skull className="w-3 h-3" />
-              {hud.nearbyBoss.name}
-            </span>
-            <span className="font-mono-nums text-[10px] font-bold text-white">
-              {hud.nearbyBoss.hp}/{hud.nearbyBoss.maxHp}
-            </span>
-          </div>
-          <div className="h-1.5 bg-black/80 rounded-sm overflow-hidden">
-            <div
-              className="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-500 transition-all duration-100"
-              style={{
-                width: `${Math.max(0, Math.min(100, (hud.nearbyBoss.hp / Math.max(1, hud.nearbyBoss.maxHp)) * 100))}%`,
-              }}
-            />
-          </div>
-        </div>
+      {/* Turned Into Zombie Crimson Border Vignette */}
+      {hud.playerTurned && (
+        <div className="fixed inset-0 pointer-events-none border-[6px] border-red-600/75" />
       )}
+
+      {/* Top-Center Critical Status Stack: Turned State, Hunt Turned Teammate, or Infection Countdown */}
+      <div className="fixed top-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none w-[min(86vw,380px)]">
+        {hud.playerTurned && (
+          <div className="w-full bg-[#1a0508]/92 border-2 border-red-500 rounded-md px-3.5 py-2 text-center shadow-xl">
+            <div className="flex items-center justify-center gap-1.5 text-xs font-display font-bold uppercase tracking-wider text-red-400">
+              <Skull className="w-4 h-4 animate-pulse" />
+              <span>You Turned Into a Zombie!</span>
+            </div>
+            <div className="text-[11px] text-red-100 mt-0.5 leading-snug">
+              {multiplayerRoomCode
+                ? 'Your team must find and kill your zombie body so you can respawn at Outpost Haven.'
+                : 'The virus took over — respawning back at Outpost Haven Base...'}
+            </div>
+          </div>
+        )}
+
+        {!hud.playerTurned && hud.infected && (
+          <div
+            className={`w-full bg-[#0c1410]/90 border rounded-md px-3 py-1.5 flex items-center justify-between gap-2 shadow-lg ${
+              hud.infectionTimer <= 30
+                ? 'border-red-500/85 text-red-300'
+                : 'border-emerald-400/75 text-emerald-300'
+            }`}
+          >
+            <span className="text-[11px] font-bold uppercase tracking-wider truncate">
+              Bitten! Find Antidote Cure
+            </span>
+            <span className="font-mono-nums text-xs font-bold text-white bg-black/55 px-1.5 py-0.5 rounded">
+              {formatCountdown(hud.infectionTimer)}
+            </span>
+          </div>
+        )}
+
+        {hud.turnedTeammates.length > 0 && (
+          <div className="w-full bg-[#19080c]/92 border border-red-500/80 rounded-md px-3 py-1.5 space-y-1 shadow-lg">
+            {hud.turnedTeammates.slice(0, 2).map((t) => (
+              <div key={t.id} className="space-y-0.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="flex items-center gap-1 font-bold uppercase tracking-wider text-red-400 truncate">
+                    <Skull className="w-3 h-3 shrink-0" />
+                    <span>Kill Turned: {t.username}</span>
+                  </span>
+                  <span className="font-mono-nums text-[10px] font-bold text-amber-300 shrink-0">
+                    {t.distance}m · {t.hp}/{t.maxHp}
+                  </span>
+                </div>
+                <div className="h-1 bg-black/80 rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-red-500 transition-all duration-100"
+                    style={{ width: `${Math.max(0, Math.min(100, (t.hp / Math.max(1, t.maxHp)) * 100))}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Boss Health Bar (slim top bar only when fighting a boss) */}
+        {hud.nearbyBoss && (
+          <div className="w-[min(60vw,280px)] bg-[#0e1318]/85 border border-red-500/65 rounded px-2.5 py-1">
+            <div className="flex items-center justify-between text-[10px] mb-0.5">
+              <span className="flex items-center gap-1 font-display font-bold tracking-wider text-red-400 uppercase">
+                <Skull className="w-3 h-3" />
+                {hud.nearbyBoss.name}
+              </span>
+              <span className="font-mono-nums text-[10px] font-bold text-white">
+                {hud.nearbyBoss.hp}/{hud.nearbyBoss.maxHp}
+              </span>
+            </div>
+            <div className="h-1.5 bg-black/80 rounded-sm overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-red-700 via-red-500 to-amber-500 transition-all duration-100"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (hud.nearbyBoss.hp / Math.max(1, hud.nearbyBoss.maxHp)) * 100))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Post-Attack Shelter Assessment Modal (interactive summary when wave finishes) */}
       {hud.shelterDefence.phase === 'assessment' && hud.shelterDefence.lastSummary && (
@@ -542,20 +667,26 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
         {/* TOP-RIGHT: Compact Weapons Trigger (opens Weapon Wheel on demand) + Slim Radar + Settings */}
         <div className="pointer-events-auto flex items-start gap-2">
-          {/* Compact On-Demand Weapons Button (replaces permanent Weapons Tab!) */}
+          {/* Compact On-Demand Weapons Toggle Button */}
           {(!hud.inVehicle || !hud.inVehicle.isDriver) && (
             <button
               onClick={onOpenWeaponWheel}
-              className="flex items-center gap-1.5 px-2.5 h-8 rounded-md bg-[#090d12]/75 hover:bg-[#17212c]/90 border border-white/25 hover:border-amber-400/70 text-white cursor-pointer"
-              title="Open Weapons (Tap to choose weapon)"
+              className={`flex items-center gap-1.5 px-2.5 h-8 rounded-md border text-white cursor-pointer transition-colors ${
+                weaponWheelOpen
+                  ? 'bg-amber-600/85 border-amber-300 text-[#090c10]'
+                  : 'bg-[#090d12]/75 hover:bg-[#17212c]/90 border-white/25 hover:border-amber-400/70'
+              }`}
+              title={weaponWheelOpen ? 'Close Weapons' : 'Open Weapons'}
             >
-              <Crosshair className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <Crosshair className={`w-3.5 h-3.5 shrink-0 ${weaponWheelOpen ? 'text-[#090c10]' : 'text-amber-400'}`} />
               {weapon.slot === 'melee' ? (
-                <span className="text-[10px] font-bold tracking-wider text-amber-300">WEAPONS</span>
+                <span className={`text-[10px] font-bold tracking-wider ${weaponWheelOpen ? 'text-[#090c10]' : 'text-amber-300'}`}>
+                  {weaponWheelOpen ? 'CLOSE' : 'GUNS'}
+                </span>
               ) : (
                 <span className="font-mono-nums text-xs font-bold">
-                  <span className={hud.ammo === 0 ? 'text-red-400' : 'text-white'}>{hud.ammo}</span>
-                  <span className="text-[10px] text-slate-400">/{hud.maxAmmo}</span>
+                  <span className={weaponWheelOpen ? 'text-[#090c10]' : hud.ammo === 0 ? 'text-red-400' : 'text-white'}>{hud.ammo}</span>
+                  <span className={`text-[10px] ${weaponWheelOpen ? 'text-[#090c10]/75' : 'text-slate-400'}`}>/{hud.maxAmmo}</span>
                 </span>
               )}
             </button>
@@ -598,12 +729,19 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 } else if (b.kind === 'boss') {
                   color = '#dc2626';
                   size = 6.5;
+                } else if (b.kind === 'turned_player') {
+                  color = '#ff1e42';
+                  size = 7.5;
                 }
                 return (
                   <div
                     key={i}
                     className={`absolute -translate-x-1/2 -translate-y-1/2 ${
-                      b.kind === 'airdrop' ? 'rotate-45 rounded-[1px]' : 'rounded-full'
+                      b.kind === 'airdrop'
+                        ? 'rotate-45 rounded-[1px]'
+                        : b.kind === 'turned_player'
+                          ? 'rotate-45 rounded-[1px] ring-2 ring-amber-300/90 animate-pulse'
+                          : 'rounded-full'
                     }`}
                     style={{
                       left: mapRadius + dx,
@@ -692,6 +830,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           onInteract={onTriggerInteract}
           onSwitchWeapon={onSwitchWeapon}
           onOpenWeaponWheel={onOpenWeaponWheel}
+          weaponWheelOpen={weaponWheelOpen}
           onThrowGrenade={onThrowGrenade}
           grenadeCount={grenadeQty}
           onOpenInventory={onOpenInventory}

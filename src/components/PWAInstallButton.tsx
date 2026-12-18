@@ -89,7 +89,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'menu' | 'hud' | 'banner'; c
 
       {/* Platform Install Guide Modal */}
       {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm select-none">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 select-none">
           <div className="w-full max-w-md rounded-2xl bg-[#0e141d] border border-white/25 p-6 shadow-2xl space-y-4 text-slate-200">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <div className="flex items-center gap-2 text-amber-400 font-display font-bold text-lg">

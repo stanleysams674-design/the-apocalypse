@@ -1176,99 +1176,114 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const terrain = finalize(tc, 44, 44, true);
   const terrainNormal = finalize(heightCanvasToNormalCanvas(thc, 1.9), 44, 44, false);
 
-  // 3. Weathered Abandoned Concrete & Recessed Glass Facade (Albedo + Normal + Roughness)
+  // 3. Sunlit Architectural Precast Concrete & Sky-Reflecting Glass Facade (Albedo + Normal + Roughness)
   const [fc, fctx] = makeCanvas(512, 512);
   const [fhc, fhctx] = makeCanvas(512, 512);
   const [frc, frctx] = makeCanvas(512, 512);
 
-  fctx.fillStyle = '#4a5057';
+  fctx.fillStyle = '#a8b0b8';
   fctx.fillRect(0, 0, 512, 512);
   fhctx.fillStyle = '#c8c8c8'; // raised concrete panels
   fhctx.fillRect(0, 0, 512, 512);
-  frctx.fillStyle = '#dcdcdc'; // matte concrete
+  frctx.fillStyle = '#d4d4d4'; // crisp matte architectural stone
   frctx.fillRect(0, 0, 512, 512);
 
-  // Concrete staining & rainwater streaks
-  for (let i = 0; i < 3200; i++) {
-    const v = 50 + Math.floor(Math.random() * 34);
-    fctx.fillStyle = `rgba(${v},${v + 1},${v + 3},0.35)`;
+  // Subtle architectural precast concrete grain & sunlit patina
+  for (let i = 0; i < 2600; i++) {
+    const v = 148 + Math.floor(Math.random() * 34);
+    fctx.fillStyle = `rgba(${v},${v + 2},${v + 4},0.26)`;
     fctx.fillRect(Math.random() * 512, Math.random() * 512, 5, 5);
   }
 
-  // Horizontal slab joints & architectural drip stains
+  // Crisp horizontal floor-slab cornice bands & vertical precast joints
   for (let y = 0; y < 512; y += 128) {
-    fctx.fillStyle = 'rgba(18, 20, 24, 0.55)';
-    fctx.fillRect(0, y, 512, 4);
-    fhctx.fillStyle = '#505050';
+    fctx.fillStyle = '#737c86';
+    fctx.fillRect(0, y, 512, 5);
+    fctx.fillStyle = '#c8cfd6';
+    fctx.fillRect(0, y + 5, 512, 8);
+    fhctx.fillStyle = '#525252';
     fhctx.fillRect(0, y, 512, 5);
+    fhctx.fillStyle = '#f2f2f2';
+    fhctx.fillRect(0, y + 5, 512, 8);
+  }
+  for (let x = 0; x < 512; x += 128) {
+    fctx.fillStyle = 'rgba(58, 66, 74, 0.32)';
+    fctx.fillRect(x, 0, 3, 512);
+    fhctx.fillStyle = '#787878';
+    fhctx.fillRect(x, 0, 3, 512);
   }
 
   for (let row = 0; row < 4; row++) {
     for (let col = 0; col < 4; col++) {
       const wx = 20 + col * 124;
-      const wy = 22 + row * 128;
+      const wy = 24 + row * 128;
 
-      // Rain grime streak dripping below sill
-      const streak = fctx.createLinearGradient(0, wy + 84, 0, wy + 124);
-      streak.addColorStop(0, 'rgba(16, 18, 20, 0.52)');
-      streak.addColorStop(1, 'rgba(16, 18, 20, 0)');
+      // Subtle architectural shadow under window sill
+      const streak = fctx.createLinearGradient(0, wy + 84, 0, wy + 112);
+      streak.addColorStop(0, 'rgba(38, 46, 56, 0.34)');
+      streak.addColorStop(1, 'rgba(38, 46, 56, 0)');
       fctx.fillStyle = streak;
-      fctx.fillRect(wx + 2, wy + 84, 80, 38);
+      fctx.fillRect(wx + 2, wy + 84, 80, 28);
 
-      // Raised concrete sill & lintel
-      fctx.fillStyle = '#626972';
-      fctx.fillRect(wx - 4, wy + 82, 92, 8);
+      // Raised sunlit concrete sill & top lintel
+      fctx.fillStyle = '#d4dbe2';
+      fctx.fillRect(wx - 5, wy + 81, 94, 9);
+      fctx.fillStyle = '#cfd6de';
+      fctx.fillRect(wx - 4, wy - 6, 92, 6);
       fhctx.fillStyle = '#ffffff';
-      fhctx.fillRect(wx - 4, wy + 82, 92, 8);
+      fhctx.fillRect(wx - 5, wy + 81, 94, 9);
       fhctx.fillRect(wx - 4, wy - 6, 92, 6);
 
-      // Deep recessed window bay
-      fctx.fillStyle = '#12161c';
+      // Recessed dark aluminum window casing
+      fctx.fillStyle = '#252e38';
       fctx.fillRect(wx, wy, 84, 82);
-      fhctx.fillStyle = '#202020';
+      fhctx.fillStyle = '#222222';
       fhctx.fillRect(wx, wy, 84, 82);
 
       const seed = row * 7 + col * 13;
-      const lit = seed % 11 === 0;
-      const broken = seed % 5 === 0;
+      const warmInterior = seed % 9 === 0;
+      const weathered = seed % 7 === 0;
 
-      // Window glass gradient reflection
+      // Crisp daylight sky-reflecting glass panes with interior depth
       const gGrad = fctx.createLinearGradient(wx, wy, wx + 74, wy + 74);
-      if (lit) {
-        gGrad.addColorStop(0, '#a37a38');
-        gGrad.addColorStop(1, '#4c3518');
-      } else if (broken) {
-        gGrad.addColorStop(0, '#0a0d11');
-        gGrad.addColorStop(1, '#141920');
+      if (warmInterior) {
+        gGrad.addColorStop(0, '#c8b088');
+        gGrad.addColorStop(0.55, '#6a7482');
+        gGrad.addColorStop(1, '#394654');
+      } else if (weathered) {
+        gGrad.addColorStop(0, '#2a3644');
+        gGrad.addColorStop(1, '#1b242e');
       } else {
-        gGrad.addColorStop(0, '#2a3746');
-        gGrad.addColorStop(0.5, '#19222d');
-        gGrad.addColorStop(1, '#0e141b');
+        gGrad.addColorStop(0, '#89b4d6');
+        gGrad.addColorStop(0.42, '#4f7698');
+        gGrad.addColorStop(1, '#263c52');
       }
       fctx.fillStyle = gGrad;
       fctx.fillRect(wx + 5, wy + 5, 74, 72);
 
-      // Glossy glass roughness vs dark matte broken glass
-      frctx.fillStyle = broken ? '#c8c8c8' : '#262626';
+      // Subtle diagonal daylight specular streak across glass
+      if (!weathered) {
+        fctx.fillStyle = 'rgba(235, 247, 255, 0.24)';
+        fctx.beginPath();
+        fctx.moveTo(wx + 8, wy + 5);
+        fctx.lineTo(wx + 32, wy + 5);
+        fctx.lineTo(wx + 14, wy + 77);
+        fctx.lineTo(wx + 5, wy + 77);
+        fctx.closePath();
+        fctx.fill();
+      }
+
+      // Glossy glass roughness vs matte concrete
+      frctx.fillStyle = weathered ? '#8e8e8e' : '#1e1e1e';
       frctx.fillRect(wx + 5, wy + 5, 74, 72);
 
-      // Mullion crossbars
-      fctx.fillStyle = '#181d24';
+      // Crisp architectural aluminum mullion crossbars
+      fctx.fillStyle = '#2c3642';
       fctx.fillRect(wx + 40, wy + 5, 4, 72);
       fctx.fillRect(wx + 5, wy + 39, 74, 4);
-      fhctx.fillStyle = '#909090';
+      fhctx.fillStyle = '#9a9a9a';
       fhctx.fillRect(wx + 40, wy + 5, 4, 72);
       fhctx.fillRect(wx + 5, wy + 39, 74, 4);
-
-      // Boarded-up wooden planks on some broken windows
-      if (broken && (row + col) % 2 === 0) {
-        fctx.fillStyle = '#5c4530';
-        fctx.fillRect(wx + 2, wy + 18, 80, 12);
-        fctx.fillRect(wx + 4, wy + 52, 76, 12);
-        fhctx.fillStyle = '#e5e5e5';
-        fhctx.fillRect(wx + 2, wy + 18, 80, 12);
-        fhctx.fillRect(wx + 4, wy + 52, 76, 12);
-      }
     }
   }
 
@@ -1276,123 +1291,178 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const facadeConcreteNormal = finalize(heightCanvasToNormalCanvas(fhc, 3.0), 2, 2, false);
   const facadeConcreteRoughness = finalize(frc, 2, 2, false);
 
-  // 4. St. Mercy Hospital Weathered Concrete & Moss Facade (matching visual reference)
+  // 4. St. Mercy Hospital Crisp Daylight Clinical Concrete & Teal-Glass Facade
   const [hc, hctx] = makeCanvas(512, 512);
   const [hhc, hhctx] = makeCanvas(512, 512);
-  hctx.fillStyle = '#7e8384';
+  hctx.fillStyle = '#d4dcd9';
   hctx.fillRect(0, 0, 512, 512);
   hhctx.fillStyle = '#c4c4c4';
   hhctx.fillRect(0, 0, 512, 512);
 
-  // Gritty weathered architectural concrete patina
-  for (let i = 0; i < 3200; i++) {
-    const v = 90 + Math.floor(Math.random() * 44);
-    hctx.fillStyle = `rgba(${v},${v + 1},${v - 2},0.28)`;
+  // Subtle architectural stone finish
+  for (let i = 0; i < 2400; i++) {
+    const v = 196 + Math.floor(Math.random() * 28);
+    hctx.fillStyle = `rgba(${v},${v + 2},${v + 1},0.28)`;
     hctx.fillRect(Math.random() * 512, Math.random() * 512, 6, 6);
   }
-  // Floor-slab concrete ledges & rain stains
+  // Clean floor-slab concrete ledges & medical teal accent band
   for (let y = 0; y < 512; y += 128) {
-    hctx.fillStyle = 'rgba(24, 28, 30, 0.42)';
-    hctx.fillRect(0, y, 512, 6);
-    hctx.fillStyle = '#9aa0a2';
-    hctx.fillRect(0, y + 6, 512, 10);
+    hctx.fillStyle = '#8d9b98';
+    hctx.fillRect(0, y, 512, 5);
+    hctx.fillStyle = '#eef3f2';
+    hctx.fillRect(0, y + 5, 512, 10);
+    hctx.fillStyle = 'rgba(13, 148, 136, 0.34)';
+    hctx.fillRect(0, y + 15, 512, 4);
     hhctx.fillStyle = '#ffffff';
-    hhctx.fillRect(0, y + 6, 512, 10);
+    hhctx.fillRect(0, y + 5, 512, 10);
   }
-  // Recessed shattered/weathered hospital window bays
+  // Crisp clinical hospital window bays with daylight reflections
   for (let row = 0; row < 4; row++) {
     for (let col = 0; col < 4; col++) {
       const wx = 18 + col * 124;
-      const wy = 24 + row * 128;
-      // Rain grime streak under each window
-      const st = hctx.createLinearGradient(0, wy + 80, 0, wy + 122);
-      st.addColorStop(0, 'rgba(22, 26, 22, 0.48)');
-      st.addColorStop(1, 'rgba(22, 26, 22, 0)');
-      hctx.fillStyle = st;
-      hctx.fillRect(wx + 2, wy + 80, 84, 42);
+      const wy = 26 + row * 128;
 
-      hctx.fillStyle = '#14191f';
+      hctx.fillStyle = '#e5ecea';
+      hctx.fillRect(wx - 4, wy + 78, 96, 8);
+      hhctx.fillStyle = '#ffffff';
+      hhctx.fillRect(wx - 4, wy + 78, 96, 8);
+
+      hctx.fillStyle = '#24323b';
       hctx.fillRect(wx, wy, 88, 78);
       hhctx.fillStyle = '#242424';
       hhctx.fillRect(wx, wy, 88, 78);
 
-      const broken = (row * 5 + col * 3) % 4 === 0;
-      const lit = row === 1 && col === 2;
-      hctx.fillStyle = lit ? '#14b8a6' : broken ? '#0b0e12' : '#263442';
+      const lit = (row + col) % 5 === 0;
+      const g = hctx.createLinearGradient(wx, wy, wx + 80, wy + 70);
+      if (lit) {
+        g.addColorStop(0, '#5eead4');
+        g.addColorStop(1, '#0f766e');
+      } else {
+        g.addColorStop(0, '#96c5dc');
+        g.addColorStop(0.5, '#4b7a94');
+        g.addColorStop(1, '#264559');
+      }
+      hctx.fillStyle = g;
       hctx.fillRect(wx + 4, wy + 4, 80, 70);
+      // Bright reflection streak
+      hctx.fillStyle = 'rgba(240, 253, 255, 0.25)';
+      hctx.fillRect(wx + 10, wy + 4, 16, 70);
       // Mullions
-      hctx.fillStyle = '#474e54';
+      hctx.fillStyle = '#d1dcd9';
       hctx.fillRect(wx + 42, wy + 4, 4, 70);
       hctx.fillRect(wx + 4, wy + 38, 80, 4);
     }
   }
-  // Creeping ivy / moss overgrowth streaks along edges
-  for (let v = 0; v < 42; v++) {
+  // Tasteful natural ivy accents along lower corners
+  for (let v = 0; v < 22; v++) {
     const vx = Math.random() * 512;
-    const vy = Math.random() * 512;
-    hctx.fillStyle = v % 2 === 0 ? 'rgba(42, 62, 30, 0.48)' : 'rgba(58, 78, 36, 0.36)';
+    const vy = 320 + Math.random() * 192;
+    hctx.fillStyle = v % 2 === 0 ? 'rgba(54, 96, 42, 0.34)' : 'rgba(72, 118, 48, 0.28)';
     hctx.beginPath();
-    hctx.ellipse(vx, vy, 8 + Math.random() * 14, 14 + Math.random() * 24, 0.2, 0, Math.PI * 2);
+    hctx.ellipse(vx, vy, 7 + Math.random() * 11, 11 + Math.random() * 18, 0.2, 0, Math.PI * 2);
     hctx.fill();
   }
   const facadeHospital = finalize(hc, 2, 1, true);
   const facadeHospitalNormal = finalize(heightCanvasToNormalCanvas(hhc, 2.8), 2, 1, false);
 
-  // 5. Weathered Residential Brick Masonry (Albedo + Normal)
+  // 5. Crisp Sunlit Residential Brick Masonry + Framed Sash Windows (Albedo + Normal)
   const [bc, bctx] = makeCanvas(512, 512);
   const [bhc, bhctx] = makeCanvas(512, 512);
-  bctx.fillStyle = '#38302c'; // recessed mortar
+  bctx.fillStyle = '#c8bfb4'; // bright clean mortar lines
   bctx.fillRect(0, 0, 512, 512);
-  bhctx.fillStyle = '#303030';
+  bhctx.fillStyle = '#383838';
   bhctx.fillRect(0, 0, 512, 512);
 
   for (let row = 0; row < 16; row++) {
     const offset = (row % 2) * 32;
     for (let col = -1; col < 9; col++) {
-      const shade = 58 + Math.floor(Math.random() * 34);
-      const r = shade + 28 + Math.floor(Math.random() * 14);
-      const g = shade - 2;
-      const b = shade - 10;
+      const shade = 116 + Math.floor(Math.random() * 34);
+      const r = Math.min(220, shade + 44 + Math.floor(Math.random() * 18));
+      const g = Math.min(180, shade - 14 + Math.floor(Math.random() * 10));
+      const b = Math.min(155, shade - 30 + Math.floor(Math.random() * 8));
       bctx.fillStyle = `rgb(${r},${g},${b})`;
       bctx.fillRect(col * 64 + offset + 3, row * 32 + 3, 58, 26);
 
-      const hv = 185 + Math.floor(Math.random() * 55);
+      const hv = 192 + Math.floor(Math.random() * 48);
       bhctx.fillStyle = `rgb(${hv},${hv},${hv})`;
       bhctx.fillRect(col * 64 + offset + 3, row * 32 + 3, 58, 26);
     }
   }
-  // Weathering soot & moss stains
-  for (let s = 0; s < 35; s++) {
-    bctx.fillStyle = s % 2 === 0 ? 'rgba(18, 16, 14, 0.25)' : 'rgba(34, 48, 28, 0.22)';
-    bctx.fillRect(Math.random() * 512, Math.random() * 512, 24, 52);
+  // Add crisp recessed residential sash windows into the brick pattern
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 2; col++) {
+      const wx = 66 + col * 256;
+      const wy = 54 + row * 256;
+      // Stone lintel & bright white window sill
+      bctx.fillStyle = '#ddd6cc';
+      bctx.fillRect(wx - 8, wy - 12, 140, 12);
+      bctx.fillRect(wx - 8, wy + 132, 140, 14);
+      bhctx.fillStyle = '#ffffff';
+      bhctx.fillRect(wx - 8, wy - 12, 140, 12);
+      bhctx.fillRect(wx - 8, wy + 132, 140, 14);
+
+      // White painted wood sash frame
+      bctx.fillStyle = '#ece9e2';
+      bctx.fillRect(wx, wy, 124, 132);
+      bhctx.fillStyle = '#282828';
+      bhctx.fillRect(wx + 8, wy + 8, 108, 116);
+
+      // Sky-reflecting glass + interior curtain hint
+      const wg = bctx.createLinearGradient(wx + 8, wy + 8, wx + 116, wy + 124);
+      wg.addColorStop(0, '#8cc0e0');
+      wg.addColorStop(0.5, '#4c7696');
+      wg.addColorStop(1, '#2a4258');
+      bctx.fillStyle = wg;
+      bctx.fillRect(wx + 8, wy + 8, 108, 116);
+
+      // Curtain drapery edges
+      bctx.fillStyle = 'rgba(236, 232, 224, 0.32)';
+      bctx.fillRect(wx + 8, wy + 8, 18, 116);
+      bctx.fillRect(wx + 98, wy + 8, 18, 116);
+
+      // Sash divider bars
+      bctx.fillStyle = '#ece9e2';
+      bctx.fillRect(wx + 59, wy + 8, 6, 116);
+      bctx.fillRect(wx + 8, wy + 63, 108, 6);
+    }
   }
   const facadeBrick = finalize(bc, 2, 2, true);
-  const facadeBrickNormal = finalize(heightCanvasToNormalCanvas(bhc, 3.2), 2, 2, false);
+  const facadeBrickNormal = finalize(heightCanvasToNormalCanvas(bhc, 3.0), 2, 2, false);
 
-  // 6. Corrugated Rusted Steel (Albedo + Normal)
+  // 6. Crisp Industrial Ribbed Galvanized Steel Panels (Albedo + Normal)
   const [mc, mctx] = makeCanvas(256, 256);
   const [mhc, mhctx] = makeCanvas(256, 256);
-  for (let x = 0; x < 256; x += 12) {
-    const g = mctx.createLinearGradient(x, 0, x + 12, 0);
-    g.addColorStop(0, '#2a2f35');
-    g.addColorStop(0.5, '#545b64');
-    g.addColorStop(1, '#262b30');
+  for (let x = 0; x < 256; x += 16) {
+    const g = mctx.createLinearGradient(x, 0, x + 16, 0);
+    g.addColorStop(0, '#5a6572');
+    g.addColorStop(0.45, '#9eaab6');
+    g.addColorStop(0.55, '#b2bec9');
+    g.addColorStop(1, '#525d69');
     mctx.fillStyle = g;
-    mctx.fillRect(x, 0, 12, 256);
+    mctx.fillRect(x, 0, 16, 256);
 
-    const hg = mhctx.createLinearGradient(x, 0, x + 12, 0);
-    hg.addColorStop(0, '#202020');
+    const hg = mhctx.createLinearGradient(x, 0, x + 16, 0);
+    hg.addColorStop(0, '#242424');
     hg.addColorStop(0.5, '#f0f0f0');
-    hg.addColorStop(1, '#202020');
+    hg.addColorStop(1, '#242424');
     mhctx.fillStyle = hg;
-    mhctx.fillRect(x, 0, 12, 256);
+    mhctx.fillRect(x, 0, 16, 256);
   }
-  for (let i = 0; i < 85; i++) {
-    mctx.fillStyle = 'rgba(122, 56, 26, 0.34)';
-    mctx.fillRect(Math.random() * 256, Math.random() * 256, 16, 26);
+  // Horizontal riveted panel seam
+  mctx.fillStyle = '#3e4752';
+  mctx.fillRect(0, 126, 256, 4);
+  for (let x = 8; x < 256; x += 16) {
+    mctx.fillStyle = '#d4dde6';
+    mctx.fillRect(x - 1, 122, 3, 3);
+    mctx.fillRect(x - 1, 131, 3, 3);
+  }
+  // Subtle industrial weathering patina
+  for (let i = 0; i < 32; i++) {
+    mctx.fillStyle = 'rgba(138, 74, 38, 0.2)';
+    mctx.fillRect(Math.random() * 256, Math.random() * 256, 14, 20);
   }
   const metalCorrugated = finalize(mc, 3, 2, true);
-  const metalCorrugatedNormal = finalize(heightCanvasToNormalCanvas(mhc, 3.0), 3, 2, false);
+  const metalCorrugatedNormal = finalize(heightCanvasToNormalCanvas(mhc, 2.8), 3, 2, false);
 
   // 7. Woven Tactical Cloth Micro-Normal Map (gives realistic fabric sheen to clothing)
   const [fnhc, fnhctx] = makeCanvas(128, 128);
@@ -1778,6 +1848,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       faceTextureCache.clear();
       limbSkinTextureCache.forEach((t) => t.dispose());
       limbSkinTextureCache.clear();
+      buildingSignTextureCache.forEach((t) => t.dispose());
+      buildingSignTextureCache.clear();
       if (sharedFaceRoughnessTex) {
         sharedFaceRoughnessTex.dispose();
         sharedFaceRoughnessTex = null;
@@ -1785,3 +1857,42 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     },
   };
 }
+
+const buildingSignTextureCache = new Map<string, THREE.CanvasTexture>();
+
+export function getOrCreateBuildingSignTexture(
+  title: string,
+  accentHex: string
+): THREE.CanvasTexture {
+  const key = `${title}|${accentHex}`;
+  const existing = buildingSignTextureCache.get(key);
+  if (existing) return existing;
+
+  const [c, ctx] = makeCanvas(512, 112);
+  // Crisp architectural dark-slate fascia sign plate with metallic rim & accent bar
+  ctx.fillStyle = '#18212b';
+  ctx.fillRect(0, 0, 512, 112);
+  ctx.fillStyle = accentHex || '#f59e0b';
+  ctx.fillRect(0, 0, 512, 12);
+  ctx.fillRect(0, 102, 512, 10);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 14, 504, 86);
+
+  // Crisp high-contrast signage typography
+  const label = title.toUpperCase();
+  const fontSize = label.length > 20 ? 30 : label.length > 14 ? 36 : 42;
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 256, 58, 474);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  buildingSignTextureCache.set(key, tex);
+  return tex;
+}
+

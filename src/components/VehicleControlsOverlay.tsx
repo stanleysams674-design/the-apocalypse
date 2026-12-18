@@ -45,10 +45,12 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
 }) => {
   const [padLeft, setPadLeft] = useState(false);
   const [padRight, setPadRight] = useState(false);
+  const [driveCruise, setDriveCruise] = useState(false);
   const [gasHeld, setGasHeld] = useState(false);
   const [brakeHeld, setBrakeHeld] = useState(false);
   const [revHeld, setRevHeld] = useState(false);
   const [handbrakeHeld, setHandbrakeHeld] = useState(false);
+  const [turretHeld, setTurretHeld] = useState(false);
 
   // Tilt Controls state
   const [tiltAvailable, setTiltAvailable] = useState(false);
@@ -61,6 +63,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
   const wheelCenterRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const wheelStartAngleRef = useRef(0);
   const wheelBaseSteerRef = useRef(0);
+  const gasDownAtRef = useRef(0);
 
   // Sync Option A Pad steering whenever left/right pad changes
   useEffect(() => {
@@ -69,15 +72,21 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
     onVehicleInput({ steer });
   }, [controlMode, padLeft, padRight, onVehicleInput]);
 
-  // Reset steer when switching modes or unmounting
+  // Reset controls cleanly when switching modes or exiting vehicle
   useEffect(() => {
-    onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false });
+    onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false, fireTurret: false });
     setPadLeft(false);
     setPadRight(false);
+    setDriveCruise(false);
+    setGasHeld(false);
+    setBrakeHeld(false);
+    setRevHeld(false);
+    setHandbrakeHeld(false);
+    setTurretHeld(false);
     setWheelSteer(0);
     setTiltSteer(0);
     return () => {
-      onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false });
+      onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false, fireTurret: false });
     };
   }, [controlMode, onVehicleInput]);
 
@@ -93,7 +102,6 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
     }
 
     const onOrient = (ev: DeviceOrientationEvent) => {
-      // Handle both portrait (gamma) and landscape (beta) orientation gracefully
       const isLandscape = window.innerWidth > window.innerHeight;
       const rawDeg = isLandscape ? ev.beta ?? 0 : ev.gamma ?? 0;
       if (ev.gamma !== null || ev.beta !== null) {
@@ -163,29 +171,72 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
     onVehicleInput({ steer: 0 });
   };
 
+  // Smooth Tap-to-Drive GAS: a single tap engages continuous smooth forward driving (no tap-tap-tap!).
+  // Tapping GAS again while cruising OR pressing BRAKE / REV / DRIFT disengages cleanly.
+  const handleGasDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    gasDownAtRef.current = performance.now();
+    if (driveCruise) {
+      // Tapping GAS while already cruising smoothly toggles cruise off
+      setDriveCruise(false);
+      setGasHeld(false);
+      onVehicleInput({ throttle: 0 });
+    } else {
+      setDriveCruise(true);
+      setGasHeld(true);
+      setBrakeHeld(false);
+      setRevHeld(false);
+      onVehicleInput({ throttle: 1, brake: 0, reverse: 0 });
+    }
+  };
+
+  const handleGasUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setGasHeld(false);
+    // Keep cruise engaged after tapping GAS so the car glides forward effortlessly without tap-tap-tap!
+    // Only if held for a long press (>650ms) and released, keep cruising smoothly until brake/stop is pressed.
+    if (driveCruise) {
+      onVehicleInput({ throttle: 1 });
+    }
+  };
+
   const setPedal = (
-    pedal: 'throttle' | 'brake' | 'reverse' | 'handbrake',
+    pedal: 'brake' | 'reverse' | 'handbrake',
     active: boolean
   ) => {
-    if (pedal === 'throttle') {
-      setGasHeld(active);
-      onVehicleInput({ throttle: active ? 1 : 0 });
-    } else if (pedal === 'brake') {
+    if (active) {
+      // Any brake, reverse, or drift pedal immediately cancels cruise gas
+      setDriveCruise(false);
+      setGasHeld(false);
+    }
+    if (pedal === 'brake') {
       setBrakeHeld(active);
-      onVehicleInput({ brake: active ? 1 : 0 });
+      onVehicleInput({ brake: active ? 1 : 0, throttle: active ? 0 : driveCruise ? 1 : 0 });
     } else if (pedal === 'reverse') {
       setRevHeld(active);
-      onVehicleInput({ reverse: active ? 1 : 0 });
+      onVehicleInput({ reverse: active ? 1 : 0, throttle: active ? 0 : driveCruise ? 1 : 0 });
     } else {
       setHandbrakeHeld(active);
-      onVehicleInput({ handbrake: active });
+      onVehicleInput({ handbrake: active, throttle: active ? 0 : driveCruise ? 1 : 0 });
     }
+  };
+
+  const setTurretFire = (active: boolean) => {
+    setTurretHeld(active);
+    onVehicleInput({ fireTurret: active });
   };
 
   const visualAngleDeg =
     controlMode === 'wheel'
       ? wheelSteer * 135
       : vehicle.steeringAngle * 135;
+
+  const gasActive = driveCruise || gasHeld;
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none">
@@ -268,6 +319,34 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
         )}
       </div>
 
+      {/* MOUNTED HEAVY MACHINE GUN TRIGGER FOR OPEN TRUCKS (Driver & Passengers!) */}
+      {vehicle.hasMountedGun && (
+        <div className="fixed bottom-36 right-4 pointer-events-auto touch-none">
+          <button
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              setTurretFire(true);
+            }}
+            onPointerUp={() => setTurretFire(false)}
+            onPointerCancel={() => setTurretFire(false)}
+            className={`w-20 h-16 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer shadow-lg ${
+              turretHeld
+                ? 'bg-amber-500 border-amber-200 text-[#0B0E11]'
+                : 'bg-red-950/90 border-amber-400/75 text-amber-200 hover:bg-red-900'
+            }`}
+            title="Fire Mounted .50-Cal Machine Gun (Click / F)"
+          >
+            <span className="text-base leading-none">⊕</span>
+            <span className="mt-0.5">FIRE MG</span>
+          </button>
+        </div>
+      )}
+
       {/* LEFT SIDE STEERING INTERFACE (Tucked neatly at bottom-left corner) */}
       {vehicle.isDriver && (
       <>
@@ -277,10 +356,14 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
             <button
               onPointerDown={(e) => {
                 e.stopPropagation();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 setPadLeft(true);
               }}
               onPointerUp={() => setPadLeft(false)}
-              onPointerLeave={() => setPadLeft(false)}
               onPointerCancel={() => setPadLeft(false)}
               className={`w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer ${
                 padLeft
@@ -294,10 +377,14 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
             <button
               onPointerDown={(e) => {
                 e.stopPropagation();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 setPadRight(true);
               }}
               onPointerUp={() => setPadRight(false)}
-              onPointerLeave={() => setPadRight(false)}
               onPointerCancel={() => setPadRight(false)}
               className={`w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer ${
                 padRight
@@ -329,7 +416,6 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
                 Enable Phone Tilt Sensor
               </button>
             )}
-            {/* Visual Tilt Horizon Bar */}
             <div className="relative h-3 bg-black/70 rounded-full border border-white/15 overflow-hidden">
               <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white/30" />
               <div
@@ -337,7 +423,6 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
                 style={{ left: `${50 + tiltSteer * 44}%` }}
               />
             </div>
-            {/* Interactive fallback slider for desktop / non-gyro devices */}
             <div className="space-y-1">
               <div className="flex justify-between text-[10px] text-slate-400">
                 <span>{tiltAvailable ? 'Gyro Active' : 'Tilt or Slide to Steer'}</span>
@@ -380,29 +465,11 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
                 className="w-32 h-32 pointer-events-none"
                 style={{ transform: `rotate(${visualAngleDeg}deg)` }}
               >
-                {/* Outer Steering Rim */}
-                <circle
-                  cx="70"
-                  cy="70"
-                  r="56"
-                  fill="none"
-                  stroke="#1f2937"
-                  strokeWidth="14"
-                />
-                <circle
-                  cx="70"
-                  cy="70"
-                  r="56"
-                  fill="none"
-                  stroke="#475569"
-                  strokeWidth="2"
-                />
-                {/* Top Red Center Marker */}
+                <circle cx="70" cy="70" r="56" fill="none" stroke="#1f2937" strokeWidth="14" />
+                <circle cx="70" cy="70" r="56" fill="none" stroke="#475569" strokeWidth="2" />
                 <rect x="65" y="7" width="10" height="14" rx="2" fill="#dc2626" />
-                {/* 3 Tactical Spokes */}
                 <line x1="20" y1="70" x2="120" y2="70" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
                 <line x1="70" y1="70" x2="70" y2="120" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
-                {/* Center Horn Hub */}
                 <circle cx="70" cy="70" r="18" fill="#0f172a" stroke="#f59e0b" strokeWidth="2.5" />
                 <circle cx="70" cy="70" r="6" fill="#f59e0b" />
               </svg>
@@ -414,16 +481,20 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
         )}
       </div>
 
-      {/* RIGHT SIDE PEDALS: Accelerate, Brake, Reverse, Handbrake */}
+      {/* RIGHT SIDE PEDALS: Smooth Tap-to-Drive GAS, Brake, Reverse, Drift */}
       <div className="fixed bottom-4 right-4 pointer-events-auto touch-none flex items-end gap-2">
         <div className="flex flex-col gap-2">
           <button
             onPointerDown={(e) => {
               e.stopPropagation();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
               setPedal('handbrake', true);
             }}
             onPointerUp={() => setPedal('handbrake', false)}
-            onPointerLeave={() => setPedal('handbrake', false)}
             onPointerCancel={() => setPedal('handbrake', false)}
             className={`w-16 h-12 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer ${
               handbrakeHeld
@@ -436,10 +507,14 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
           <button
             onPointerDown={(e) => {
               e.stopPropagation();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
               setPedal('reverse', true);
             }}
             onPointerUp={() => setPedal('reverse', false)}
-            onPointerLeave={() => setPedal('reverse', false)}
             onPointerCancel={() => setPedal('reverse', false)}
             className={`w-16 h-14 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer ${
               revHeld
@@ -451,14 +526,18 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
           </button>
         </div>
 
-        {/* Brake Pedal */}
+        {/* Brake / Stop Pedal */}
         <button
           onPointerDown={(e) => {
             e.stopPropagation();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
             setPedal('brake', true);
           }}
           onPointerUp={() => setPedal('brake', false)}
-          onPointerLeave={() => setPedal('brake', false)}
           onPointerCancel={() => setPedal('brake', false)}
           className={`w-16 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer ${
             brakeHeld
@@ -470,23 +549,20 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
           <span className="mt-1">BRAKE</span>
         </button>
 
-        {/* Accelerator Pedal */}
+        {/* Tap-Once-To-Drive Accelerator Pedal */}
         <button
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            setPedal('throttle', true);
-          }}
-          onPointerUp={() => setPedal('throttle', false)}
-          onPointerLeave={() => setPedal('throttle', false)}
-          onPointerCancel={() => setPedal('throttle', false)}
-          className={`w-18 h-28 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-sm tracking-wider cursor-pointer ${
-            gasHeld
-              ? 'bg-emerald-500 border-emerald-200 text-[#0B0E11]'
+          onPointerDown={handleGasDown}
+          onPointerUp={handleGasUp}
+          onPointerCancel={handleGasUp}
+          className={`w-18 h-28 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-sm tracking-wider cursor-pointer transition-colors ${
+            gasActive
+              ? 'bg-emerald-500 border-emerald-200 text-[#0B0E11] shadow-[0_0_18px_rgba(16,185,129,0.55)]'
               : 'bg-emerald-950/90 border-emerald-400/60 text-emerald-300'
           }`}
+          title="Tap once to drive smoothly — tap again or Brake to stop"
         >
           <span className="text-xl leading-none">▲</span>
-          <span className="mt-1">GAS</span>
+          <span className="mt-1">{gasActive ? 'DRIVE' : 'GAS'}</span>
         </button>
       </div>
       </>

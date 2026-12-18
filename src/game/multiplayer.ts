@@ -29,6 +29,8 @@ export interface MultiplayerCallbacks {
   onShelterUpgrade: (upgradeId: string, level: number, username: string) => void;
   onSharedResource: (itemId: string, quantity: number, fromName: string) => void;
   onRevived: (byName: string) => void;
+  onPlayerTurned?: (playerId: string, username: string, x: number, z: number) => void;
+  onTurnedKilled?: (targetId: string, targetName: string, killerId: string, killerName: string) => void;
   onVoiceStatusChange: (active: boolean, muted: boolean, error?: string) => void;
 }
 
@@ -155,6 +157,20 @@ export class MultiplayerClient {
       );
     } else if (type === 'player:revived') {
       this.callbacks.onRevived(String(msg.byName || 'Teammate'));
+    } else if (type === 'player:turned') {
+      this.callbacks.onPlayerTurned?.(
+        String(msg.playerId || ''),
+        String(msg.username || 'Teammate'),
+        Number(msg.x) || 0,
+        Number(msg.z) || 0
+      );
+    } else if (type === 'player:turned_killed') {
+      this.callbacks.onTurnedKilled?.(
+        String(msg.targetId || ''),
+        String(msg.targetName || 'Teammate'),
+        String(msg.killerId || ''),
+        String(msg.killerName || 'Teammate')
+      );
     } else if (type === 'webrtc:offer') {
       this.handleOffer(String(msg.fromId || ''), msg.payload as RTCSessionDescriptionInit);
     } else if (type === 'webrtc:answer') {
@@ -265,6 +281,16 @@ export class MultiplayerClient {
   public revivePlayer(targetId: string) {
     if (!this.roomCode) return;
     this.send({ type: 'player:revive', targetId });
+  }
+
+  public sendPlayerTurned() {
+    if (!this.roomCode) return;
+    this.send({ type: 'player:turned' });
+  }
+
+  public damageTurnedPlayer(targetId: string, damage: number) {
+    if (!this.roomCode) return;
+    this.send({ type: 'player:damage_turned', targetId, damage: Math.max(1, Math.round(damage)) });
   }
 
   public reportPlayer(targetId: string) {

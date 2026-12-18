@@ -30,6 +30,9 @@ class GameAudioEngine {
 
   private engineOsc: OscillatorNode | null = null;
   private engineOsc2: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
+  private engineNoiseSrc: AudioBufferSourceNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
@@ -130,6 +133,7 @@ class GameAudioEngine {
     if (this.listenersBound || typeof window === 'undefined') return;
     this.listenersBound = true;
     const onGesture = () => {
+      if (this.ctx && this.ctx.state === 'running') return;
       this.unlock();
     };
     const events: (keyof WindowEventMap)[] = [
@@ -139,15 +143,26 @@ class GameAudioEngine {
       'touchstart',
       'touchend',
       'keydown',
-      'mousemove',
-      'wheel',
       'focus',
     ];
     for (const ev of events) {
       window.addEventListener(ev, onGesture, { capture: true, passive: true });
     }
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onGesture, { passive: true });
+      document.addEventListener(
+        'visibilitychange',
+        () => {
+          if (!this.ctx) return;
+          if (document.hidden) {
+            if (this.ctx.state === 'running') {
+              this.ctx.suspend().catch(() => {});
+            }
+          } else if (this.wasRunning && this.ctx.state === 'suspended') {
+            this.ctx.resume().catch(() => {});
+          }
+        },
+        { passive: true }
+      );
     }
   }
 
@@ -1554,60 +1569,137 @@ class GameAudioEngine {
   public playVehicleIgnition() {
     if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
     const now = this.ctx.currentTime;
-    // Starter crank pulses -> engine catch rev
-    [0, 0.13, 0.26].forEach((offset) => {
+    // Starter crank pulses -> roaring V8 engine bark!
+    [0, 0.11, 0.22].forEach((offset) => {
       if (!this.ctx || !this.sfxGain) return;
       const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
       const env = this.ctx.createGain();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(74, now + offset);
-      osc.frequency.linearRampToValueAtTime(98, now + offset + 0.09);
-      env.gain.setValueAtTime(0.09, now + offset);
-      env.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.11);
-      osc.connect(env);
+      osc.frequency.setValueAtTime(66, now + offset);
+      osc.frequency.linearRampToValueAtTime(94, now + offset + 0.08);
+      lp.type = 'lowpass';
+      lp.frequency.value = 360;
+      env.gain.setValueAtTime(0.11, now + offset);
+      env.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.1);
+      osc.connect(lp);
+      lp.connect(env);
       env.connect(this.sfxGain);
       osc.start(now + offset);
-      osc.stop(now + offset + 0.12);
+      osc.stop(now + offset + 0.11);
     });
-    const rev = this.ctx.createOscillator();
+
+    // Deep V8 dual-oscillator roar swell on catch
+    const rev1 = this.ctx.createOscillator();
+    const rev2 = this.ctx.createOscillator();
     const lp = this.ctx.createBiquadFilter();
     const rEnv = this.ctx.createGain();
-    rev.type = 'sawtooth';
-    rev.frequency.setValueAtTime(62, now + 0.36);
-    rev.frequency.exponentialRampToValueAtTime(145, now + 0.56);
-    rev.frequency.exponentialRampToValueAtTime(64, now + 0.92);
+    rev1.type = 'sawtooth';
+    rev2.type = 'sawtooth';
+    rev1.frequency.setValueAtTime(48, now + 0.31);
+    rev1.frequency.exponentialRampToValueAtTime(148, now + 0.52);
+    rev1.frequency.exponentialRampToValueAtTime(58, now + 1.02);
+    rev2.frequency.setValueAtTime(72, now + 0.31);
+    rev2.frequency.exponentialRampToValueAtTime(222, now + 0.52);
+    rev2.frequency.exponentialRampToValueAtTime(86, now + 1.02);
     lp.type = 'lowpass';
-    lp.frequency.value = 320;
-    rEnv.gain.setValueAtTime(0.001, now + 0.36);
-    rEnv.gain.linearRampToValueAtTime(0.16, now + 0.48);
-    rEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.96);
-    rev.connect(lp);
+    lp.frequency.setValueAtTime(220, now + 0.31);
+    lp.frequency.exponentialRampToValueAtTime(840, now + 0.52);
+    lp.frequency.exponentialRampToValueAtTime(260, now + 1.02);
+    lp.Q.value = 2.4;
+    rEnv.gain.setValueAtTime(0.001, now + 0.31);
+    rEnv.gain.linearRampToValueAtTime(0.24, now + 0.44);
+    rEnv.gain.exponentialRampToValueAtTime(0.001, now + 1.06);
+    rev1.connect(lp);
+    rev2.connect(lp);
     lp.connect(rEnv);
     rEnv.connect(this.sfxGain);
-    rev.start(now + 0.36);
-    rev.stop(now + 1.0);
+    rev1.start(now + 0.31);
+    rev2.start(now + 0.31);
+    rev1.stop(now + 1.1);
+    rev2.stop(now + 1.1);
+
+    // Exhaust air bark burst
+    if (this.noiseBuffer) {
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.noiseBuffer;
+      const nBp = this.ctx.createBiquadFilter();
+      nBp.type = 'bandpass';
+      nBp.frequency.setValueAtTime(240, now + 0.34);
+      nBp.Q.value = 1.4;
+      const nEnv = this.ctx.createGain();
+      nEnv.gain.setValueAtTime(0.001, now + 0.34);
+      nEnv.gain.linearRampToValueAtTime(0.18, now + 0.48);
+      nEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+      nSrc.connect(nBp);
+      nBp.connect(nEnv);
+      nEnv.connect(this.sfxGain);
+      nSrc.start(now + 0.34);
+      nSrc.stop(now + 0.96);
+    }
   }
 
   public playZombieSnarl() {
     if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
+    const sub = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lfoGain = this.ctx.createGain();
     const bp = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
+
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(175, now);
-    osc.frequency.exponentialRampToValueAtTime(92, now + 0.24);
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(78, now + 0.34);
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(82, now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + 0.34);
+
+    // Guttural throat rattle FM
+    lfo.type = 'sine';
+    lfo.frequency.value = 32;
+    lfoGain.gain.value = 24;
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(620, now);
-    bp.Q.value = 2.6;
+    bp.frequency.setValueAtTime(520, now);
+    bp.frequency.linearRampToValueAtTime(290, now + 0.34);
+    bp.Q.value = 2.8;
+
     env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(0.16, now + 0.03);
-    env.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+    env.gain.linearRampToValueAtTime(0.24, now + 0.04);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+
     osc.connect(bp);
+    sub.connect(bp);
     bp.connect(env);
     env.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.29);
+    sub.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.4);
+    sub.stop(now + 0.4);
+    lfo.stop(now + 0.4);
+
+    if (this.noiseBuffer) {
+      const rasp = this.ctx.createBufferSource();
+      rasp.buffer = this.noiseBuffer;
+      const rBp = this.ctx.createBiquadFilter();
+      rBp.type = 'bandpass';
+      rBp.frequency.value = 920;
+      rBp.Q.value = 2.2;
+      const rEnv = this.ctx.createGain();
+      rEnv.gain.setValueAtTime(0.001, now);
+      rEnv.gain.linearRampToValueAtTime(0.11, now + 0.05);
+      rEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      rasp.connect(rBp);
+      rBp.connect(rEnv);
+      rEnv.connect(this.sfxGain);
+      rasp.start(now);
+      rasp.stop(now + 0.36);
+    }
   }
 
   public playInteractClick() {
@@ -2119,40 +2211,79 @@ class GameAudioEngine {
     distance: number
   ) {
     if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
-    const distAtten = Math.max(0.08, Math.min(1, 1 - distance / 34));
+    const distAtten = Math.max(0.14, Math.min(1, 1 - distance / 38));
     const now = this.ctx.currentTime;
 
     const osc = this.ctx.createOscillator();
+    const sub = this.ctx.createOscillator();
+    const rattle = this.ctx.createOscillator();
+    const rattleGain = this.ctx.createGain();
     const filter = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
 
     const basePitch =
       archetype === 'boss'
-        ? 54
+        ? 50
         : archetype === 'bloater'
-          ? 64
+          ? 60
           : archetype === 'strong' || archetype === 'armoured'
-            ? 84
+            ? 78
             : archetype === 'fast'
-              ? 168
-              : 108;
-    const dur = archetype === 'bloater' || archetype === 'boss' ? 0.62 : 0.38;
+              ? 148
+              : 96;
+    const dur = archetype === 'bloater' || archetype === 'boss' ? 0.72 : archetype === 'fast' ? 0.42 : 0.54;
 
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(basePitch * (0.94 + Math.random() * 0.12), now);
-    osc.frequency.linearRampToValueAtTime(basePitch * 0.68, now + dur);
+    osc.frequency.setValueAtTime(basePitch * (0.92 + Math.random() * 0.16), now);
+    osc.frequency.linearRampToValueAtTime(basePitch * 0.64, now + dur);
+
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(basePitch * 0.52, now);
+    sub.frequency.linearRampToValueAtTime(basePitch * 0.36, now + dur);
+
+    // Guttural vocal cord rasp modulation
+    rattle.type = 'sine';
+    rattle.frequency.value = archetype === 'fast' ? 36 : 24;
+    rattleGain.gain.value = archetype === 'fast' ? 22 : 15;
+    rattle.connect(rattleGain);
+    rattleGain.connect(osc.frequency);
 
     filter.type = 'bandpass';
-    filter.frequency.value =
-      archetype === 'bloater' ? 210 : archetype === 'fast' ? 680 : 340;
-    filter.Q.value = archetype === 'bloater' ? 4.2 : 2.5;
+    filter.frequency.setValueAtTime(
+      archetype === 'bloater' ? 230 : archetype === 'fast' ? 640 : 350,
+      now
+    );
+    filter.frequency.linearRampToValueAtTime(
+      archetype === 'fast' ? 420 : 210,
+      now + dur
+    );
+    filter.Q.value = archetype === 'bloater' ? 4.0 : 2.6;
 
     env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(0.18 * distAtten, now + 0.06);
+    env.gain.linearRampToValueAtTime(0.28 * distAtten, now + 0.06);
     env.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     osc.connect(filter);
+    sub.connect(filter);
     filter.connect(env);
+
+    // Add breathy raspy zombie throat exhale noise
+    let raspSrc: AudioBufferSourceNode | null = null;
+    if (this.noiseBuffer) {
+      raspSrc = this.ctx.createBufferSource();
+      raspSrc.buffer = this.noiseBuffer;
+      const nBp = this.ctx.createBiquadFilter();
+      nBp.type = 'bandpass';
+      nBp.frequency.value = archetype === 'fast' ? 1050 : 620;
+      nBp.Q.value = 2.0;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.12 * distAtten, now + 0.07);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.9);
+      raspSrc.connect(nBp);
+      nBp.connect(nGain);
+      nGain.connect(env);
+    }
 
     if (typeof this.ctx.createStereoPanner === 'function') {
       const panner = this.ctx.createStereoPanner();
@@ -2164,7 +2295,13 @@ class GameAudioEngine {
     }
 
     osc.start(now);
+    sub.start(now);
+    rattle.start(now);
+    raspSrc?.start(now);
     osc.stop(now + dur + 0.04);
+    sub.stop(now + dur + 0.04);
+    rattle.stop(now + dur + 0.04);
+    raspSrc?.stop(now + dur + 0.04);
   }
 
   public playWeaponSwitch() {
@@ -2230,22 +2367,99 @@ class GameAudioEngine {
     if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
+    const sub = this.ctx.createOscillator();
+    const lfo = this.ctx.createOscillator();
+    const lfoG = this.ctx.createGain();
     const filter = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
+
     osc.type = 'sawtooth';
-    const base = heavy ? 68 : 108;
+    sub.type = 'triangle';
+    const base = heavy ? 62 : 98;
+    const dur = heavy ? 0.56 : 0.44;
     osc.frequency.setValueAtTime(base, now);
-    osc.frequency.linearRampToValueAtTime(base * 0.72, now + 0.35);
+    osc.frequency.linearRampToValueAtTime(base * 0.65, now + dur);
+    sub.frequency.setValueAtTime(base * 0.5, now);
+    sub.frequency.linearRampToValueAtTime(base * 0.34, now + dur);
+
+    lfo.type = 'sine';
+    lfo.frequency.value = heavy ? 22 : 30;
+    lfoG.gain.value = heavy ? 12 : 18;
+    lfo.connect(lfoG);
+    lfoG.connect(osc.frequency);
+
     filter.type = 'bandpass';
-    filter.frequency.value = heavy ? 220 : 380;
+    filter.frequency.setValueAtTime(heavy ? 240 : 410, now);
+    filter.frequency.linearRampToValueAtTime(heavy ? 160 : 240, now + dur);
+    filter.Q.value = 2.6;
+
     env.gain.setValueAtTime(0.001, now);
-    env.gain.linearRampToValueAtTime(0.16, now + 0.06);
-    env.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    env.gain.linearRampToValueAtTime(heavy ? 0.28 : 0.23, now + 0.06);
+    env.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
     osc.connect(filter);
+    sub.connect(filter);
     filter.connect(env);
     env.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.4);
+    sub.start(now);
+    lfo.start(now);
+    osc.stop(now + dur + 0.04);
+    sub.stop(now + dur + 0.04);
+    lfo.stop(now + dur + 0.04);
+
+    if (this.noiseBuffer) {
+      const rasp = this.ctx.createBufferSource();
+      rasp.buffer = this.noiseBuffer;
+      const rBp = this.ctx.createBiquadFilter();
+      rBp.type = 'bandpass';
+      rBp.frequency.value = heavy ? 460 : 780;
+      rBp.Q.value = 1.8;
+      const rEnv = this.ctx.createGain();
+      rEnv.gain.setValueAtTime(0.001, now);
+      rEnv.gain.linearRampToValueAtTime(0.11, now + 0.05);
+      rEnv.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.85);
+      rasp.connect(rBp);
+      rBp.connect(rEnv);
+      rEnv.connect(this.sfxGain);
+      rasp.start(now);
+      rasp.stop(now + dur);
+    }
+  }
+
+  public playHeavyMachineGunShot() {
+    if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
+    const now = this.ctx.currentTime;
+    // Heavy .50-cal mechanical chest punch + supersonic crack
+    const thump = this.ctx.createOscillator();
+    const tEnv = this.ctx.createGain();
+    thump.type = 'triangle';
+    thump.frequency.setValueAtTime(165, now);
+    thump.frequency.exponentialRampToValueAtTime(34, now + 0.11);
+    tEnv.gain.setValueAtTime(0.32, now);
+    tEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    thump.connect(tEnv);
+    tEnv.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + 0.13);
+
+    if (this.noiseBuffer) {
+      const blast = this.ctx.createBufferSource();
+      blast.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980, now);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 0.12);
+      bp.Q.value = 0.9;
+      const bEnv = this.ctx.createGain();
+      bEnv.gain.setValueAtTime(0.28, now);
+      bEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      blast.connect(bp);
+      bp.connect(bEnv);
+      bEnv.connect(this.sfxGain);
+      blast.start(now);
+      blast.stop(now + 0.15);
+    }
   }
 
   public playHitImpact() {
@@ -2319,7 +2533,7 @@ class GameAudioEngine {
     });
   }
 
-  public updateVehicleEngine(active: boolean, speedRatio: number) {
+  public updateVehicleEngine(active: boolean, speedRatio: number, throttleLoad = 0, isHeavyV8 = false) {
     if (!this.ctx || !this.sfxGain) return;
     if (!active) {
       if (this.engineOsc) {
@@ -2328,45 +2542,103 @@ class GameAudioEngine {
           this.engineOsc.disconnect();
           this.engineOsc2?.stop();
           this.engineOsc2?.disconnect();
+          this.engineSubOsc?.stop();
+          this.engineSubOsc?.disconnect();
+          this.engineNoiseSrc?.stop();
+          this.engineNoiseSrc?.disconnect();
+          this.engineFilter?.disconnect();
+          this.engineGain?.disconnect();
         } catch {
           // ignore
         }
         this.engineOsc = null;
         this.engineOsc2 = null;
+        this.engineSubOsc = null;
+        this.engineNoiseSrc = null;
+        this.engineFilter = null;
         this.engineGain = null;
       }
       return;
     }
 
     if (!this.engineOsc) {
+      // Multi-layered V8 / Turbo Engine Roar Synth:
+      // 1. Sub-cylinder rumble + 2. Primary detuned sawtooth roar + 3. Upper exhaust harmonic + 4. Looping exhaust air rumble
       const osc = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
+      const subOsc = this.ctx.createOscillator();
       const filter = this.ctx.createBiquadFilter();
       const gain = this.ctx.createGain();
+
       osc.type = 'sawtooth';
-      osc.frequency.value = 54;
-      osc2.type = 'triangle';
-      osc2.frequency.value = 108;
+      osc.frequency.value = 46;
+      osc2.type = 'sawtooth';
+      osc2.frequency.value = 69.5; // Perfect 5th cylinder growl harmonic!
+      subOsc.type = 'triangle';
+      subOsc.frequency.value = 28;
+
       filter.type = 'lowpass';
       filter.frequency.value = 240;
+      filter.Q.value = 2.6;
+
       gain.gain.value = 0.08;
+
+      const osc2Gain = this.ctx.createGain();
+      osc2Gain.gain.value = 0.52;
+      const subGain = this.ctx.createGain();
+      subGain.gain.value = 0.78;
+
       osc.connect(filter);
-      osc2.connect(filter);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(filter);
+      subOsc.connect(subGain);
+      subGain.connect(filter);
+
+      if (this.noiseBuffer) {
+        const nSrc = this.ctx.createBufferSource();
+        nSrc.buffer = this.noiseBuffer;
+        nSrc.loop = true;
+        const nBp = this.ctx.createBiquadFilter();
+        nBp.type = 'bandpass';
+        nBp.frequency.value = 185;
+        nBp.Q.value = 1.2;
+        const nGain = this.ctx.createGain();
+        nGain.gain.value = 0.34;
+        nSrc.connect(nBp);
+        nBp.connect(nGain);
+        nGain.connect(filter);
+        nSrc.start();
+        this.engineNoiseSrc = nSrc;
+      }
+
       filter.connect(gain);
       gain.connect(this.sfxGain);
       osc.start();
       osc2.start();
+      subOsc.start();
       this.engineOsc = osc;
       this.engineOsc2 = osc2;
+      this.engineSubOsc = subOsc;
+      this.engineFilter = filter;
       this.engineGain = gain;
     }
 
-    if (this.engineOsc && this.engineOsc2 && this.engineGain) {
-      const clamped = Math.max(0, Math.min(1.35, Math.abs(speedRatio)));
-      const baseHz = 52 + clamped * 98;
-      this.engineOsc.frequency.setTargetAtTime(baseHz, this.ctx.currentTime, 0.07);
-      this.engineOsc2.frequency.setTargetAtTime(baseHz * 2.01, this.ctx.currentTime, 0.07);
-      this.engineGain.gain.setTargetAtTime(0.055 + clamped * 0.075, this.ctx.currentTime, 0.07);
+    if (this.engineOsc && this.engineOsc2 && this.engineSubOsc && this.engineFilter && this.engineGain) {
+      const clamped = Math.max(0, Math.min(1.4, Math.abs(speedRatio)));
+      const load = Math.max(0, Math.min(1, throttleLoad));
+      // Simulate realistic automatic gearshift RPM bands so the engine roars through gears!
+      const gearBand = clamped < 0.28 ? clamped / 0.28 : clamped < 0.62 ? (clamped - 0.22) / 0.42 : (clamped - 0.42) / 0.68;
+      const rpm = Math.max(0.08, Math.min(1.35, gearBand * 0.72 + clamped * 0.35 + load * 0.25));
+      const baseScale = isHeavyV8 ? 0.84 : 1.0;
+      const baseHz = (42 + rpm * 108) * baseScale;
+
+      const t = this.ctx.currentTime;
+      this.engineOsc.frequency.setTargetAtTime(baseHz, t, 0.055);
+      this.engineOsc2.frequency.setTargetAtTime(baseHz * 1.505, t, 0.055);
+      this.engineSubOsc.frequency.setTargetAtTime(baseHz * 0.5, t, 0.055);
+      // Open exhaust lowpass dramatically when accelerating for a deep throaty ROAR!
+      this.engineFilter.frequency.setTargetAtTime(210 + rpm * 520 + load * 340, t, 0.06);
+      this.engineGain.gain.setTargetAtTime(0.08 + clamped * 0.09 + load * 0.075, t, 0.06);
     }
   }
 
@@ -3156,6 +3428,214 @@ class GameAudioEngine {
       hiss.start(now + 0.15);
       hiss.stop(now + 1.0);
     }
+  }
+
+  /** Crisp two-tone elevator floor arrival bell chime */
+  public playElevatorChime() {
+    if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
+    const now = this.ctx.currentTime;
+    [659.25, 880].forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const env = this.ctx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.13;
+      osc.frequency.setValueAtTime(freq, t);
+      env.gain.setValueAtTime(0.001, t);
+      env.gain.linearRampToValueAtTime(0.14, t + 0.02);
+      env.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+      osc.connect(env);
+      env.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.58);
+    });
+  }
+
+  /** Soft mechanical elevator cable/motor glide hum */
+  public playElevatorMove() {
+    if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const lp = this.ctx.createBiquadFilter();
+    const env = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(72, now);
+    osc.frequency.linearRampToValueAtTime(108, now + 0.45);
+    osc.frequency.linearRampToValueAtTime(86, now + 1.3);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(240, now);
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.09, now + 0.18);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+    osc.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 1.5);
+  }
+
+  /**
+   * Visceral zombie flesh-bite crunch followed immediately by an agonizing human pain scream!
+   * Uses dual formant-filtered vocal tract resonators + vocal cord vibrato + breathy rasp.
+   */
+  public playPlayerBiteScream(isFemale = false) {
+    if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Wet zombie jaw clamp / flesh bite crunch at t=0
+    if (this.noiseBuffer) {
+      const biteNoise = this.ctx.createBufferSource();
+      biteNoise.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1180, now);
+      bp.frequency.exponentialRampToValueAtTime(340, now + 0.16);
+      bp.Q.value = 1.9;
+      const bEnv = this.ctx.createGain();
+      bEnv.gain.setValueAtTime(0.001, now);
+      bEnv.gain.linearRampToValueAtTime(0.46, now + 0.018);
+      bEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+      biteNoise.connect(bp);
+      bp.connect(bEnv);
+      bEnv.connect(this.sfxGain);
+      biteNoise.start(now);
+      biteNoise.stop(now + 0.23);
+    }
+
+    const crunchThud = this.ctx.createOscillator();
+    const cEnv = this.ctx.createGain();
+    crunchThud.type = 'triangle';
+    crunchThud.frequency.setValueAtTime(175, now);
+    crunchThud.frequency.exponentialRampToValueAtTime(52, now + 0.14);
+    cEnv.gain.setValueAtTime(0.32, now);
+    cEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    crunchThud.connect(cEnv);
+    cEnv.connect(this.sfxGain);
+    crunchThud.start(now);
+    crunchThud.stop(now + 0.18);
+
+    // 2. Layered human vocal scream starting 45ms after teeth sink in
+    const screamStart = now + 0.045;
+    const screamDur = 0.88;
+    const basePitch = isFemale ? 540 : 325;
+    const peakPitch = isFemale ? 790 : 495;
+    const endPitch = isFemale ? 420 : 235;
+
+    const vocalOsc1 = this.ctx.createOscillator();
+    const vocalOsc2 = this.ctx.createOscillator();
+    vocalOsc1.type = 'sawtooth';
+    vocalOsc2.type = 'sawtooth';
+
+    vocalOsc1.frequency.setValueAtTime(basePitch, screamStart);
+    vocalOsc1.frequency.exponentialRampToValueAtTime(peakPitch, screamStart + 0.14);
+    vocalOsc1.frequency.linearRampToValueAtTime(peakPitch * 0.93, screamStart + 0.48);
+    vocalOsc1.frequency.exponentialRampToValueAtTime(endPitch, screamStart + screamDur);
+
+    vocalOsc2.frequency.setValueAtTime(basePitch * 1.012, screamStart);
+    vocalOsc2.frequency.exponentialRampToValueAtTime(peakPitch * 1.016, screamStart + 0.14);
+    vocalOsc2.frequency.linearRampToValueAtTime(peakPitch * 0.94, screamStart + 0.48);
+    vocalOsc2.frequency.exponentialRampToValueAtTime(endPitch * 1.01, screamStart + screamDur);
+
+    // Rapid panic vibrato / tremor on the vocal cords
+    const vibLfo = this.ctx.createOscillator();
+    const vibDepth = this.ctx.createGain();
+    vibLfo.type = 'sine';
+    vibLfo.frequency.setValueAtTime(16.5, screamStart);
+    vibDepth.gain.setValueAtTime(isFemale ? 24 : 15, screamStart);
+    vibLfo.connect(vibDepth);
+    vibDepth.connect(vocalOsc1.frequency);
+    vibDepth.connect(vocalOsc2.frequency);
+
+    // Vocal tract "AAAH!" formants (F1 ~ 850Hz, F2 ~ 1450-1900Hz)
+    const formant1 = this.ctx.createBiquadFilter();
+    formant1.type = 'bandpass';
+    formant1.frequency.setValueAtTime(isFemale ? 980 : 780, screamStart);
+    formant1.Q.value = 3.2;
+
+    const formant2 = this.ctx.createBiquadFilter();
+    formant2.type = 'bandpass';
+    formant2.frequency.setValueAtTime(isFemale ? 2050 : 1520, screamStart);
+    formant2.Q.value = 4.0;
+
+    const screamEnv = this.ctx.createGain();
+    screamEnv.gain.setValueAtTime(0.001, screamStart);
+    screamEnv.gain.linearRampToValueAtTime(0.42, screamStart + 0.055);
+    screamEnv.gain.linearRampToValueAtTime(0.36, screamStart + 0.42);
+    screamEnv.gain.exponentialRampToValueAtTime(0.001, screamStart + screamDur);
+
+    vocalOsc1.connect(formant1);
+    vocalOsc2.connect(formant2);
+    formant1.connect(screamEnv);
+    formant2.connect(screamEnv);
+    screamEnv.connect(this.sfxGain);
+
+    vocalOsc1.start(screamStart);
+    vocalOsc2.start(screamStart);
+    vibLfo.start(screamStart);
+    vocalOsc1.stop(screamStart + screamDur + 0.04);
+    vocalOsc2.stop(screamStart + screamDur + 0.04);
+    vibLfo.stop(screamStart + screamDur + 0.04);
+
+    // 3. Breathy throat rasp mixed into the scream for raw realism
+    if (this.noiseBuffer) {
+      const rasp = this.ctx.createBufferSource();
+      rasp.buffer = this.noiseBuffer;
+      const rFilter = this.ctx.createBiquadFilter();
+      rFilter.type = 'bandpass';
+      rFilter.frequency.setValueAtTime(isFemale ? 2350 : 1750, screamStart);
+      rFilter.Q.value = 2.4;
+      const rEnv = this.ctx.createGain();
+      rEnv.gain.setValueAtTime(0.001, screamStart);
+      rEnv.gain.linearRampToValueAtTime(0.24, screamStart + 0.07);
+      rEnv.gain.exponentialRampToValueAtTime(0.001, screamStart + screamDur * 0.92);
+      rasp.connect(rFilter);
+      rFilter.connect(rEnv);
+      rEnv.connect(this.sfxGain);
+      rasp.start(screamStart);
+      rasp.stop(screamStart + screamDur);
+    }
+  }
+
+  /** Terrifying human scream morphing down into a guttural undead zombie roar when turning! */
+  public playTurnedTransformScream() {
+    if (!this.ctx || !this.sfxGain || this.sfxVol <= 0.01) return;
+    const now = this.ctx.currentTime;
+
+    const osc1 = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc2.type = 'square';
+    osc1.frequency.setValueAtTime(520, now);
+    osc1.frequency.exponentialRampToValueAtTime(220, now + 0.45);
+    osc1.frequency.exponentialRampToValueAtTime(76, now + 1.35);
+
+    osc2.frequency.setValueAtTime(260, now);
+    osc2.frequency.exponentialRampToValueAtTime(112, now + 0.48);
+    osc2.frequency.exponentialRampToValueAtTime(48, now + 1.35);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(2200, now);
+    lp.frequency.exponentialRampToValueAtTime(420, now + 1.3);
+    lp.Q.value = 3.5;
+
+    const env = this.ctx.createGain();
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(0.38, now + 0.08);
+    env.gain.linearRampToValueAtTime(0.32, now + 0.65);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 1.42);
+
+    osc1.connect(lp);
+    osc2.connect(lp);
+    lp.connect(env);
+    env.connect(this.sfxGain);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + 1.46);
+    osc2.stop(now + 1.46);
+
+    this.playZombieGrowl(true);
   }
 }
 
