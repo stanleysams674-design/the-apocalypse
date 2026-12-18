@@ -46,3 +46,14 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(217, 119, 6, 0.7);
 }
+
+/* Mobile driving control surface: prevent iOS/Android gestures, zoom, callouts & text selection during long holds */
+.drive-control-surface {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+

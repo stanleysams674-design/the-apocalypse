@@ -11,7 +11,9 @@ import {
 import { CHARACTERS, EQUIPMENT, HORDE_ZONES, LANDMARKS, SHELTER_APPROACH_ROUTES } from './data';
 import { LoadedGlbAsset, studioAssetPipeline } from './assetLoader';
 import {
+  applyVehicleSeatPose,
   ArticulatedHumanRig,
+  computeSeatedScaleForSeat,
   createAbandonedBusModel,
   createCharacterModel,
   createHelicopterModel,
@@ -33,6 +35,7 @@ import {
   equipWeaponOnRig,
   HelicopterRig,
   ModelSharedMaps,
+  resetStandingCharacterRig,
   SupplyAirdropRig,
   VehicleRig,
 } from './models';
@@ -64,6 +67,28 @@ import {
   ZombieArchetype,
 } from './types';
 import { createFirstPersonViewmodel, WeaponModelRig } from './weapons';
+
+interface VehicleHandlingProfile {
+  accel: number;
+  brake: number;
+  coastDrag: number;
+  steerTurn: number;
+  steerCenter: number;
+  maxYawRate: number;
+  highSpeedSteerDamp: number;
+}
+
+const VEHICLE_HANDLING_PROFILES: Record<VehicleType, VehicleHandlingProfile> = {
+  muscle: { accel: 26.5, brake: 34.0, coastDrag: 2.0, steerTurn: 8.6, steerCenter: 6.4, maxYawRate: 2.55, highSpeedSteerDamp: 0.021 },
+  police: { accel: 25.5, brake: 35.0, coastDrag: 2.1, steerTurn: 8.5, steerCenter: 6.4, maxYawRate: 2.5, highSpeedSteerDamp: 0.02 },
+  sedan: { accel: 22.5, brake: 32.0, coastDrag: 2.1, steerTurn: 8.2, steerCenter: 6.2, maxYawRate: 2.42, highSpeedSteerDamp: 0.019 },
+  raptor: { accel: 23.0, brake: 30.5, coastDrag: 2.35, steerTurn: 7.4, steerCenter: 5.8, maxYawRate: 2.28, highSpeedSteerDamp: 0.018 },
+  suv: { accel: 21.5, brake: 30.0, coastDrag: 2.35, steerTurn: 7.5, steerCenter: 5.8, maxYawRate: 2.25, highSpeedSteerDamp: 0.018 },
+  offroad: { accel: 21.0, brake: 29.5, coastDrag: 2.45, steerTurn: 7.6, steerCenter: 5.8, maxYawRate: 2.32, highSpeedSteerDamp: 0.018 },
+  pickup: { accel: 20.5, brake: 29.0, coastDrag: 2.4, steerTurn: 7.3, steerCenter: 5.7, maxYawRate: 2.22, highSpeedSteerDamp: 0.018 },
+  emergency: { accel: 20.0, brake: 29.0, coastDrag: 2.45, steerTurn: 7.2, steerCenter: 5.7, maxYawRate: 2.18, highSpeedSteerDamp: 0.018 },
+  van: { accel: 18.0, brake: 27.0, coastDrag: 2.55, steerTurn: 6.8, steerCenter: 5.4, maxYawRate: 2.05, highSpeedSteerDamp: 0.019 },
+};
 
 interface ColliderBox {
   minX: number;
@@ -678,6 +703,8 @@ export class ApocalypseEngine {
     handbrake: false,
     fireTurret: false,
   };
+  private vehicleThrottleSmooth = 0;
+  private vehicleBrakeSmooth = 0;
   private vehicleTurretCooldown = 0;
   private vehicleTurretFlashTimer = 0;
   private gamepadMoveX = 0;
@@ -3597,11 +3624,15 @@ export class ApocalypseEngine {
       z.rig.root.visible = showGameplayActors;
     });
     this.crew.forEach((c) => {
-      c.rig.root.visible = showGameplayActors && !c.inVehicleId;
+      c.rig.root.visible = showGameplayActors;
     });
     if (this.playerRig) {
       this.playerRig.root.visible =
-        showGameplayActors && this.cameraMode === 'third_person' && !this.activeVehicle;
+        showGameplayActors &&
+        !this.customPlayerGlb &&
+        (this.activeVehicle
+          ? this.vehicleCameraMode === 'exterior'
+          : this.cameraMode === 'third_person');
     }
 
     if (inIntro) {
@@ -3893,9 +3924,47 @@ export class ApocalypseEngine {
   private syncVehicleInteriorVisibility() {
     for (const v of this.vehicles) {
       const inInterior = this.activeVehicle === v && this.vehicleCameraMode === 'interior';
-      v.rig.dashboardGroup.visible = inInterior;
+      // Keep interior dashboard & steering wheel visible from exterior too so seated drivers visibly hold the wheel
+      v.rig.dashboardGroup.visible = true;
       v.rig.windshieldMesh.visible = !inInterior;
     }
+    if (this.playerRig) {
+      this.playerRig.root.visible =
+        this.mode === 'playing' &&
+        !this.customPlayerGlb &&
+        (this.activeVehicle
+          ? this.vehicleCameraMode === 'exterior'
+          : this.cameraMode === 'third_person');
+    }
+  }
+
+  private seatCharacterInVehicle(
+    rig: ArticulatedHumanRig,
+    veh: VehicleEntity,
+    seatSpecIndex: number,
+    timeSec: number,
+    visible: boolean
+  ) {
+    const clampedIdx = THREE.MathUtils.clamp(seatSpecIndex, 0, veh.rig.seatSpecs.length - 1);
+    const seatSpec = veh.rig.seatSpecs[clampedIdx] || veh.rig.seatSpecs[0];
+    if (rig.root.parent !== veh.rig.chassisGroup) {
+      veh.rig.chassisGroup.add(rig.root);
+    }
+    applyVehicleSeatPose(
+      rig,
+      seatSpec,
+      veh.steeringAngle,
+      timeSec,
+      veh.rig.turretGroup?.rotation.y ?? 0
+    );
+    rig.root.visible = visible;
+  }
+
+  private unseatCharacterToScene(rig: ArticulatedHumanRig) {
+    if (rig.root.parent !== this.scene) {
+      this.scene.add(rig.root);
+    }
+    resetStandingCharacterRig(rig);
   }
 
   public setMultiplayerSession(inRoom: boolean, playerId: string | null) {
@@ -4375,7 +4444,7 @@ export class ApocalypseEngine {
 
     // Swap local visual rig to a feral Zombie rig so the player literally sees their turned body!
     if (this.playerRig) {
-      this.scene.remove(this.playerRig.root);
+      this.playerRig.root.removeFromParent();
     }
     const zRig = createZombieModel('fast', this.getModelMaps());
     if (zRig.statusHalo) {
@@ -4611,6 +4680,16 @@ export class ApocalypseEngine {
     this.deadZombiesList = [];
     this.spawnInitialZombies();
 
+    // Detach any seated characters from old vehicles before removing vehicles
+    if (this.playerRig && this.playerRig.root.parent !== this.scene) {
+      this.unseatCharacterToScene(this.playerRig);
+    }
+    for (const vis of this.remoteVisuals.values()) {
+      if (vis.rig.root.parent !== this.scene) {
+        this.unseatCharacterToScene(vis.rig);
+      }
+    }
+
     // Reset vehicles cleanly
     for (const v of this.vehicles) {
       this.scene.remove(v.rig.root);
@@ -4633,9 +4712,20 @@ export class ApocalypseEngine {
   private boardVehicleLocal(veh: VehicleEntity, seatIndex: number, boardAiCrew: boolean) {
     this.activeVehicle = veh;
     this.localSeatIndex = seatIndex;
+    this.vehicleThrottleSmooth = 0;
+    this.vehicleBrakeSmooth = 0;
     this.isAiming = false;
     this.isCrouching = false;
-    if (this.playerRig) this.playerRig.root.visible = false;
+    const nowSec = performance.now() * 0.001;
+    if (this.playerRig) {
+      this.seatCharacterInVehicle(
+        this.playerRig,
+        veh,
+        Math.max(0, seatIndex),
+        nowSec,
+        this.mode === 'playing' && !this.customPlayerGlb && this.vehicleCameraMode === 'exterior'
+      );
+    }
     this.fpRigRoot.visible = false;
 
     if (boardAiCrew && !this.inMultiplayerRoom) {
@@ -4645,9 +4735,21 @@ export class ApocalypseEngine {
         if (c.inVehicleId === veh.id) {
           c.inVehicleId = null;
           c.seatIndex = -1;
+          this.unseatCharacterToScene(c.rig);
         }
       }
       this.boardNearbyCrewIntoVehicle(veh, 120);
+      for (const c of this.crew) {
+        if (c.alive && c.inVehicleId === veh.id && c.seatIndex >= 0) {
+          this.seatCharacterInVehicle(
+            c.rig,
+            veh,
+            c.seatIndex + 1,
+            nowSec,
+            this.mode === 'playing'
+          );
+        }
+      }
     }
 
     this.syncVehicleInteriorVisibility();
@@ -4672,7 +4774,7 @@ export class ApocalypseEngine {
       v.handbrake = false;
     }
 
-    // Dismount AI crew passengers around vehicle
+    // Dismount AI crew passengers around vehicle & restore standing rig transforms
     let pIdx = 0;
     for (const c of this.crew) {
       if (c.inVehicleId === v.id) {
@@ -4682,7 +4784,10 @@ export class ApocalypseEngine {
         const back = -1.2 - Math.floor(pIdx / 2) * 1.6;
         c.x = v.x + Math.cos(v.rotY) * side + Math.sin(v.rotY) * back;
         c.z = v.z - Math.sin(v.rotY) * side + Math.cos(v.rotY) * back;
+        c.y = 0;
+        this.unseatCharacterToScene(c.rig);
         c.rig.root.position.set(c.x, 0, c.z);
+        c.rig.root.rotation.set(0, c.rotY, 0);
         c.rig.root.visible = true;
         pIdx++;
       }
@@ -4702,13 +4807,17 @@ export class ApocalypseEngine {
       handbrake: false,
       fireTurret: false,
     };
+    this.vehicleThrottleSmooth = 0;
+    this.vehicleBrakeSmooth = 0;
     if (v.rig.turretFlash) v.rig.turretFlash.visible = false;
+    if (this.playerRig) {
+      this.unseatCharacterToScene(this.playerRig);
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.set(0, this.playerRotY, 0);
+    }
     this.syncVehicleInteriorVisibility();
     gameAudio.updateVehicleEngine(false, 0);
     gameAudio.playDoorClose();
-    if (this.playerRig) {
-      this.playerRig.root.visible = !this.customPlayerGlb && this.cameraMode === 'third_person';
-    }
     this.fpRigRoot.visible = this.cameraMode === 'first_person';
 
     if (notifyRemote && this.inMultiplayerRoom) {
@@ -5057,7 +5166,7 @@ export class ApocalypseEngine {
       const isTurned = Boolean(r.turned);
       let vis = this.remoteVisuals.get(r.id);
       if (!vis || vis.characterId !== r.characterId || vis.turned !== isTurned) {
-        if (vis) this.scene.remove(vis.rig.root);
+        if (vis) vis.rig.root.removeFromParent();
         let rig: ArticulatedHumanRig;
         if (isTurned) {
           rig = createZombieModel('fast', this.getModelMaps());
@@ -5105,7 +5214,7 @@ export class ApocalypseEngine {
 
     for (const [id, vis] of this.remoteVisuals.entries()) {
       if (!activeIds.has(id)) {
-        this.scene.remove(vis.rig.root);
+        vis.rig.root.removeFromParent();
         this.remoteVisuals.delete(id);
       }
     }
@@ -5115,7 +5224,7 @@ export class ApocalypseEngine {
 
   private rebuildPlayerModel() {
     if (this.playerRig) {
-      this.scene.remove(this.playerRig.root);
+      this.playerRig.root.removeFromParent();
     }
     const def = CHARACTERS.find((c) => c.id === this.selectedCharId) || CHARACTERS[0];
     const custom = this.customizations[def.id] || { outfitIndex: 0, hairIndex: 0, accessoryIndex: 0 };
@@ -5127,10 +5236,20 @@ export class ApocalypseEngine {
       this.weaponCosmetics[eq.id] || 'matte_black',
       this.weaponLevels[eq.id] || 1
     );
-    this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
-    this.playerRig.root.visible =
-      !this.customPlayerGlb && this.cameraMode === 'third_person' && !this.activeVehicle;
-    this.scene.add(this.playerRig.root);
+    if (this.activeVehicle) {
+      this.seatCharacterInVehicle(
+        this.playerRig,
+        this.activeVehicle,
+        Math.max(0, this.localSeatIndex),
+        performance.now() * 0.001,
+        this.mode === 'playing' && !this.customPlayerGlb && this.vehicleCameraMode === 'exterior'
+      );
+    } else {
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.visible =
+        !this.customPlayerGlb && this.cameraMode === 'third_person';
+      this.scene.add(this.playerRig.root);
+    }
     this.rebuildFirstPersonViewmodel();
   }
 
@@ -5158,7 +5277,7 @@ export class ApocalypseEngine {
 
   private spawnCrewMembers() {
     for (const c of this.crew) {
-      this.scene.remove(c.rig.root);
+      c.rig.root.removeFromParent();
     }
     this.crew = [];
 
@@ -7245,12 +7364,14 @@ export class ApocalypseEngine {
       Boolean(this.activeVehicle) && (!this.inMultiplayerRoom || this.localSeatIndex === 0);
 
     if (this.activeVehicle && isDrivingLocally) {
-      // Dedicated Fast Getaway Vehicle Physics (PC Keys + Turbo Boost + Gamepad + Pad/Tilt/Wheel UI)
+      // Dedicated Continuous Vehicle Physics (PC Keys + Turbo Boost + Gamepad + Mobile Hold Pad/Tilt/Wheel UI)
       const v = this.activeVehicle;
+      const handling = VEHICLE_HANDLING_PROFILES[v.type] || VEHICLE_HANDLING_PROFILES.sedan;
+
       const turboBoost =
         this.keys.has(kb.sprint) || this.keys.has('ShiftRight') || this.touchSprinting;
       const maxSpd = v.maxSpeed * (1 + this.vehicleUpgradeLevel * 0.15) * (turboBoost ? 1.22 : 1.0);
-      const accel = 34.0 * (1 + this.vehicleUpgradeLevel * 0.14) * (turboBoost ? 1.32 : 1.0);
+      const baseAccel = handling.accel * (1 + this.vehicleUpgradeLevel * 0.14) * (turboBoost ? 1.28 : 1.0);
 
       const ui = this.vehicleControlInput;
       const throttle = Math.min(1, Math.max(0, moveF, ui.throttle, this.gamepadVehThrottle));
@@ -7263,31 +7384,80 @@ export class ApocalypseEngine {
         this.gamepadVehHandbrake;
       v.handbrake = handbrake;
 
+      // Smooth throttle & brake pedal pressure ramps (prevents jerky snapping while staying responsive)
+      const effectiveThrottleTarget = brakeReq < 0.05 && !handbrake ? throttle : 0;
+      this.vehicleThrottleSmooth = THREE.MathUtils.damp(
+        this.vehicleThrottleSmooth,
+        effectiveThrottleTarget,
+        effectiveThrottleTarget > this.vehicleThrottleSmooth ? 7.5 : 12.0,
+        dt
+      );
+      this.vehicleBrakeSmooth = THREE.MathUtils.damp(
+        this.vehicleBrakeSmooth,
+        brakeReq,
+        brakeReq > this.vehicleBrakeSmooth ? 10.5 : 14.0,
+        dt
+      );
+
+      // Smooth steering input with gradual natural return-to-center when released
       const rawSteer = THREE.MathUtils.clamp(moveR + ui.steer + this.gamepadVehSteer, -1, 1);
-      v.steeringAngle = THREE.MathUtils.damp(v.steeringAngle, rawSteer, 12, dt);
+      const steerDampRate = Math.abs(rawSteer) > 0.01 ? handling.steerTurn : handling.steerCenter;
+      v.steeringAngle = THREE.MathUtils.damp(v.steeringAngle, rawSteer, steerDampRate, dt);
+      if (Math.abs(rawSteer) <= 0.01 && Math.abs(v.steeringAngle) < 0.002) {
+        v.steeringAngle = 0;
+      }
 
       if (v.fuel > 0 && v.durability > 5) {
-        if (throttle > 0.05 && brakeReq < 0.1) {
-          v.speed = Math.min(maxSpd, v.speed + accel * throttle * dt);
-        } else if (brakeReq > 0.05) {
-          // Foot brake smoothly stops forward OR reverse motion
-          if (Math.abs(v.speed) > 0.4) {
-            v.speed = THREE.MathUtils.damp(v.speed, 0, 7.2 * brakeReq, dt);
-          } else {
+        if (brakeReq > 0.05) {
+          // Continuous hydraulic foot brake smoothly slows forward OR reverse motion to a full stop
+          const brakeDecel =
+            (handling.brake + Math.abs(v.speed) * 0.52) *
+            Math.max(0.25, this.vehicleBrakeSmooth) *
+            dt;
+          if (Math.abs(v.speed) <= brakeDecel) {
             v.speed = 0;
-          }
-        } else if (reverseReq > 0.05) {
-          if (v.speed > 1.2) {
-            v.speed = THREE.MathUtils.damp(v.speed, 0, 6.2, dt);
           } else {
-            v.speed = Math.max(-maxSpd * 0.52, v.speed - accel * 0.95 * reverseReq * dt);
+            v.speed -= Math.sign(v.speed) * brakeDecel;
+          }
+        } else if (throttle > 0.05 && !handbrake) {
+          if (v.speed < -0.25) {
+            // Smoothly brake through zero if currently rolling backwards
+            const stopDecel = (handling.brake * 0.85 + Math.abs(v.speed) * 0.45) * throttle * dt;
+            v.speed = Math.min(0, v.speed + stopDecel);
+          } else {
+            // Progressive torque-curved forward acceleration while held
+            const speedRatio = Math.min(1, Math.max(0, v.speed) / Math.max(1, maxSpd));
+            const torqueCurve = 0.42 + 0.58 * Math.max(0, 1 - speedRatio * 0.72);
+            const pedalFactor = Math.max(0.22, this.vehicleThrottleSmooth);
+            v.speed = Math.min(maxSpd, v.speed + baseAccel * torqueCurve * pedalFactor * dt);
+          }
+        } else if (reverseReq > 0.05 && !handbrake) {
+          if (v.speed > 0.5) {
+            // Smoothly brake forward speed before engaging reverse gear
+            const stopDecel = (handling.brake * 0.85 + v.speed * 0.45) * reverseReq * dt;
+            v.speed = Math.max(0, v.speed - stopDecel);
+          } else {
+            const maxRevSpd = maxSpd * 0.52;
+            const revRatio = Math.min(1, Math.abs(Math.min(0, v.speed)) / Math.max(1, maxRevSpd));
+            const revTorque = 0.48 + 0.52 * Math.max(0, 1 - revRatio * 0.7);
+            v.speed = Math.max(-maxRevSpd, v.speed - baseAccel * 0.82 * revTorque * reverseReq * dt);
           }
         } else {
-          // Smooth natural rolling coast instead of abrupt stop
-          v.speed = THREE.MathUtils.damp(v.speed, 0, 1.15, dt);
+          // Natural rolling momentum + aerodynamic drag coasting to a smooth rest
+          const coastDecel = (handling.coastDrag + Math.abs(v.speed) * 0.16) * dt;
+          if (Math.abs(v.speed) <= coastDecel) {
+            v.speed = 0;
+          } else {
+            v.speed -= Math.sign(v.speed) * coastDecel;
+          }
         }
       } else {
-        v.speed = THREE.MathUtils.damp(v.speed, 0, 3.5, dt);
+        const emptyDecel = (handling.coastDrag * 2.2 + Math.abs(v.speed) * 0.35) * dt;
+        if (Math.abs(v.speed) <= emptyDecel) {
+          v.speed = 0;
+        } else {
+          v.speed -= Math.sign(v.speed) * emptyDecel;
+        }
       }
 
       if (handbrake) {
@@ -7295,12 +7465,21 @@ export class ApocalypseEngine {
           gameAudio.playBrakeScreech();
           this.brakeScreechCooldown = 0.65;
         }
-        v.speed = THREE.MathUtils.damp(v.speed, 0, 7.4, dt);
+        const hbDecel = (handling.brake * 0.92 + Math.abs(v.speed) * 0.65) * dt;
+        if (Math.abs(v.speed) <= hbDecel) {
+          v.speed = 0;
+        } else {
+          v.speed -= Math.sign(v.speed) * hbDecel;
+        }
       }
 
-      const driftBoost = handbrake && Math.abs(v.speed) > 4 ? 1.48 : 1.0;
-      const steerFactor = Math.min(1, Math.abs(v.speed) / 4.2) * (v.speed >= -0.05 ? 1 : -1);
-      const speedSteerScale = 2.45 / (1 + Math.abs(v.speed) * 0.017);
+      const driftBoost = handbrake && Math.abs(v.speed) > 4 ? 1.45 : 1.0;
+      const absSpeed = Math.abs(v.speed);
+      const steerFactor =
+        absSpeed < 0.08
+          ? 0
+          : Math.min(1, absSpeed / 3.8) * (v.speed >= -0.05 ? 1 : -1);
+      const speedSteerScale = handling.maxYawRate / (1 + absSpeed * handling.highSpeedSteerDamp);
       v.rotY -= v.steeringAngle * speedSteerScale * driftBoost * steerFactor * dt;
 
       const nextX = v.x + Math.sin(v.rotY) * v.speed * dt;
@@ -7401,6 +7580,15 @@ export class ApocalypseEngine {
       this.playerZ = v.z;
       this.playerY = 0;
       this.playerRotY = v.rotY;
+      if (this.playerRig) {
+        this.seatCharacterInVehicle(
+          this.playerRig,
+          v,
+          0,
+          performance.now() * 0.001,
+          !this.customPlayerGlb && this.vehicleCameraMode === 'exterior'
+        );
+      }
       const isHeavyV8 =
         v.type === 'raptor' ||
         v.type === 'muscle' ||
@@ -7442,16 +7630,25 @@ export class ApocalypseEngine {
     } else if (this.activeVehicle) {
       // Riding as a multiplayer PASSENGER in a teammate's car!
       const v = this.activeVehicle;
-      const seat =
-        v.rig.passengerSeats[Math.max(0, this.localSeatIndex - 1)] || v.rig.passengerSeats[0];
+      const seatIdx = Math.max(1, this.localSeatIndex);
+      const seatSpec = v.rig.seatSpecs[seatIdx] || v.rig.seatSpecs[1] || v.rig.seatSpecs[0];
       const sinR = Math.sin(v.rotY);
       const cosR = Math.cos(v.rotY);
-      this.playerX = v.x + seat.x * cosR + seat.z * sinR;
-      this.playerZ = v.z - seat.x * sinR + seat.z * cosR;
+      this.playerX = v.x + seatSpec.hipPos.x * cosR + seatSpec.hipPos.z * sinR;
+      this.playerZ = v.z - seatSpec.hipPos.x * sinR + seatSpec.hipPos.z * cosR;
       this.playerY = 0;
       this.playerRotY = v.rotY;
       if (v.rig.hasMountedGun) {
         this.updateVehicleMountedGun(v, dt);
+      }
+      if (this.playerRig) {
+        this.seatCharacterInVehicle(
+          this.playerRig,
+          v,
+          seatIdx,
+          performance.now() * 0.001,
+          !this.customPlayerGlb && this.vehicleCameraMode === 'exterior'
+        );
       }
       const isHeavyV8 =
         v.type === 'raptor' ||
@@ -7607,6 +7804,9 @@ export class ApocalypseEngine {
       }
 
       if (this.playerRig) {
+        if (this.playerRig.root.parent !== this.scene) {
+          this.unseatCharacterToScene(this.playerRig);
+        }
         this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
         if (aimingOrFiring) {
           const targetAimYaw = Math.atan2(
@@ -7910,46 +8110,26 @@ export class ApocalypseEngine {
     }
 
     // Update Remote Multiplayer Visuals (seated inside shared car or running on foot!)
+    const seatTimeSec = performance.now() * 0.001;
     for (const vis of this.remoteVisuals.values()) {
       const ridingVeh = vis.inVehicleId
         ? this.vehicles.find((v) => v.id === vis.inVehicleId)
         : undefined;
       if (ridingVeh) {
-        const seat =
-          vis.seatIndex <= 0
-            ? ridingVeh.rig.driverSeat
-            : ridingVeh.rig.passengerSeats[Math.max(0, vis.seatIndex - 1)] ||
-              ridingVeh.rig.passengerSeats[0];
+        const seatIdx = Math.max(0, vis.seatIndex);
+        const seatSpec = ridingVeh.rig.seatSpecs[seatIdx] || ridingVeh.rig.seatSpecs[0];
         const sinR = Math.sin(ridingVeh.rotY);
         const cosR = Math.cos(ridingVeh.rotY);
-        const isOpenBedSeat = ridingVeh.rig.hasMountedGun && vis.seatIndex >= 2;
-        const isGunnerSeat = ridingVeh.rig.hasMountedGun && vis.seatIndex === 2;
-        vis.curX = ridingVeh.x + seat.x * cosR + seat.z * sinR;
-        vis.curZ = ridingVeh.z - seat.x * sinR + seat.z * cosR;
+        vis.curX = ridingVeh.x + seatSpec.hipPos.x * cosR + seatSpec.hipPos.z * sinR;
+        vis.curZ = ridingVeh.z - seatSpec.hipPos.x * sinR + seatSpec.hipPos.z * cosR;
         const turretWorldYaw = ridingVeh.rotY + (ridingVeh.rig.turretGroup?.rotation.y ?? 0);
-        vis.curRotY = isGunnerSeat ? turretWorldYaw : ridingVeh.rotY;
-        vis.rig.root.position.set(vis.curX, isGunnerSeat ? seat.y : seat.y - 0.85, vis.curZ);
-        vis.rig.root.rotation.y = vis.curRotY;
-        // Players inside closed cars or enclosed truck cabs stay 100% inside (never sticking out through the roof!)
-        vis.rig.root.visible = isOpenBedSeat;
-        if (isGunnerSeat) {
-          vis.rig.leftLeg.rotation.x = -0.18;
-          vis.rig.rightLeg.rotation.x = 0.14;
-          vis.rig.leftKnee.rotation.x = 0.25;
-          vis.rig.rightKnee.rotation.x = 0.2;
-          vis.rig.spineGroup.rotation.x = 0.12;
-          vis.rig.leftArm.rotation.x = -1.15;
-          vis.rig.rightArm.rotation.x = -1.15;
-        } else {
-          vis.rig.leftLeg.rotation.x = -1.35;
-          vis.rig.rightLeg.rotation.x = -1.35;
-          vis.rig.leftKnee.rotation.x = 1.35;
-          vis.rig.rightKnee.rotation.x = 1.35;
-          vis.rig.spineGroup.rotation.x = 0.05;
-          vis.rig.leftArm.rotation.x = -0.68;
-          vis.rig.rightArm.rotation.x = -0.78;
-        }
+        vis.curRotY =
+          seatSpec.role === 'bed_gunner' ? turretWorldYaw : ridingVeh.rotY + seatSpec.yaw;
+        this.seatCharacterInVehicle(vis.rig, ridingVeh, seatIdx, seatTimeSec, true);
       } else {
+        if (vis.rig.root.parent !== this.scene) {
+          this.unseatCharacterToScene(vis.rig);
+        }
         const prevRx = vis.curX;
         const prevRz = vis.curZ;
         vis.curX = THREE.MathUtils.damp(vis.curX, vis.targetX, 10, dt);
@@ -8008,17 +8188,29 @@ export class ApocalypseEngine {
       this.camera.lookAt(_v2);
     } else if (this.activeVehicle && this.vehicleCameraMode === 'interior') {
       const v = this.activeVehicle;
-      const anchor =
-        this.localSeatIndex > 0
-          ? v.rig.passengerSeats[Math.max(0, this.localSeatIndex - 1)] || v.rig.interiorCamAnchor
-          : v.rig.interiorCamAnchor;
+      const seatIdx = Math.max(0, this.localSeatIndex);
+      const seatSpec = v.rig.seatSpecs[seatIdx] || v.rig.seatSpecs[0];
       const sinR = Math.sin(v.rotY);
       const cosR = Math.cos(v.rotY);
-      const anchorY = this.localSeatIndex > 0 ? anchor.y + 0.56 : anchor.y;
+      const localEyeX = this.localSeatIndex > 0 ? seatSpec.hipPos.x : v.rig.interiorCamAnchor.x;
+      const localEyeZ =
+        this.localSeatIndex > 0
+          ? seatSpec.hipPos.z + (seatSpec.role === 'bed_gunner' ? 0 : 0.08)
+          : v.rig.interiorCamAnchor.z;
+      const seatedScale = computeSeatedScaleForSeat(
+        this.playerRig?.baseHeightScale ?? 1.0,
+        seatSpec
+      );
+      const anchorY =
+        this.localSeatIndex > 0
+          ? seatSpec.role === 'bed_gunner'
+            ? seatSpec.floorY + 1.48
+            : seatSpec.hipPos.y + 0.81 * seatedScale
+          : v.rig.interiorCamAnchor.y;
       // Transform local driver/passenger eye anchor (x, y, z) into world space
-      const worldX = v.x + anchor.x * cosR + anchor.z * sinR;
+      const worldX = v.x + localEyeX * cosR + localEyeZ * sinR;
       const worldY = anchorY;
-      const worldZ = v.z - anchor.x * sinR + anchor.z * cosR;
+      const worldZ = v.z - localEyeX * sinR + localEyeZ * cosR;
 
       if (this.localSeatIndex > 0) {
         const lookFwdX = worldX - Math.sin(this.camYaw) * Math.cos(this.camPitch) * 18;
@@ -8435,39 +8627,21 @@ export class ApocalypseEngine {
       // Passenger riding inside player's active vehicle
       if (c.inVehicleId && this.activeVehicle && this.activeVehicle.id === c.inVehicleId) {
         const v = this.activeVehicle;
-        const seat = v.rig.passengerSeats[c.seatIndex] || v.rig.passengerSeats[0];
+        const seatSpecIdx = THREE.MathUtils.clamp(c.seatIndex + 1, 1, v.rig.seatSpecs.length - 1);
+        const seatSpec = v.rig.seatSpecs[seatSpecIdx] || v.rig.seatSpecs[1] || v.rig.seatSpecs[0];
         const sinR = Math.sin(v.rotY);
         const cosR = Math.cos(v.rotY);
-        const isOpenBedSeat = v.rig.hasMountedGun && c.seatIndex >= 1;
-        const isGunnerSeat = v.rig.hasMountedGun && c.seatIndex === 1;
-        c.x = v.x + seat.x * cosR + seat.z * sinR;
-        c.y = isGunnerSeat ? seat.y : seat.y - 0.85;
-        c.z = v.z - seat.x * sinR + seat.z * cosR;
+        c.x = v.x + seatSpec.hipPos.x * cosR + seatSpec.hipPos.z * sinR;
+        c.y = seatSpec.hipPos.y;
+        c.z = v.z - seatSpec.hipPos.x * sinR + seatSpec.hipPos.z * cosR;
         const turretWorldYaw = v.rotY + (v.rig.turretGroup?.rotation.y ?? 0);
-        c.rotY = isGunnerSeat ? turretWorldYaw : v.rotY;
-        c.rig.root.position.set(c.x, c.y, c.z);
-        c.rig.root.rotation.y = c.rotY;
-        // Closed cars & front truck cab: passengers stay fully tucked inside the cabin (no roof clipping!).
-        // Open truck bed (Raptor & Pickup): gunner stands behind the mounted MG and squadmates crouch inside the bed!
-        c.rig.root.visible = isOpenBedSeat;
-        if (isGunnerSeat) {
-          c.rig.leftLeg.rotation.x = -0.18;
-          c.rig.rightLeg.rotation.x = 0.14;
-          c.rig.leftKnee.rotation.x = 0.25;
-          c.rig.rightKnee.rotation.x = 0.2;
-          c.rig.spineGroup.rotation.x = 0.12;
-          c.rig.leftArm.rotation.x = -1.15;
-          c.rig.rightArm.rotation.x = -1.15;
-        } else {
-          c.rig.leftLeg.rotation.x = -1.35;
-          c.rig.rightLeg.rotation.x = -1.35;
-          c.rig.leftKnee.rotation.x = 1.35;
-          c.rig.rightKnee.rotation.x = 1.35;
-          c.rig.spineGroup.rotation.x = 0.05;
-          c.rig.leftArm.rotation.x = -0.65;
-          c.rig.rightArm.rotation.x = -0.75;
-        }
+        c.rotY = seatSpec.role === 'bed_gunner' ? turretWorldYaw : v.rotY + seatSpec.yaw;
+        this.seatCharacterInVehicle(c.rig, v, seatSpecIdx, performance.now() * 0.001, true);
         return;
+      }
+
+      if (c.rig.root.parent !== this.scene) {
+        this.unseatCharacterToScene(c.rig);
       }
 
       const def = CHARACTER_BY_ID.get(c.id);
@@ -10831,9 +11005,33 @@ export class ApocalypseEngine {
     this.renderer.setPixelRatio(this.baseTargetPixelRatio);
   }
 
+  private clearActiveInputs() {
+    this.keys.clear();
+    this.mouseDown = false;
+    this.draggingLook = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchSprinting = false;
+    this.vehicleControlInput = {
+      throttle: 0,
+      brake: 0,
+      reverse: 0,
+      steer: 0,
+      handbrake: false,
+      fireTurret: false,
+    };
+    this.vehicleThrottleSmooth = 0;
+    this.vehicleBrakeSmooth = 0;
+  }
+
+  private onWindowBlur = () => {
+    this.clearActiveInputs();
+  };
+
   private onVisibilityChange = () => {
     this.tabHidden = document.hidden;
     if (this.tabHidden) {
+      this.clearActiveInputs();
       cancelAnimationFrame(this.frameId);
       clearTimeout(this.frameId);
     } else if (!this.disposed) {
@@ -11365,6 +11563,7 @@ export class ApocalypseEngine {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     const dom = this.renderer.domElement;
@@ -11395,6 +11594,7 @@ export class ApocalypseEngine {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     const dom = this.renderer.domElement;

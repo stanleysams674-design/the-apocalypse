@@ -236,6 +236,8 @@ async function startServer() {
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
       });
+    } else if (pathname !== '/__vite_hmr') {
+      socket.destroy();
     }
   });
 
@@ -746,6 +748,10 @@ async function startServer() {
       server: {
         middlewareMode: true,
         allowedHosts: true,
+        ws: {
+          server,
+          path: '/__vite_hmr',
+        },
         hmr: disableHmr ? false : undefined,
       },
       appType: 'spa',

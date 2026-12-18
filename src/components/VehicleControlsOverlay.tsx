@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -29,28 +29,58 @@ interface VehicleControlsOverlayProps {
   onExitVehicle: () => void;
 }
 
+type HoldControlKey =
+  | 'left'
+  | 'right'
+  | 'gas'
+  | 'brake'
+  | 'reverse'
+  | 'handbrake'
+  | 'turret';
+
+interface PressedVisualState {
+  left: boolean;
+  right: boolean;
+  gas: boolean;
+  brake: boolean;
+  reverse: boolean;
+  handbrake: boolean;
+  turret: boolean;
+}
+
+const INITIAL_PRESSED: PressedVisualState = {
+  left: false,
+  right: false,
+  gas: false,
+  brake: false,
+  reverse: false,
+  handbrake: false,
+  turret: false,
+};
+
+const ZERO_INPUT: VehicleControlInput = {
+  throttle: 0,
+  brake: 0,
+  reverse: 0,
+  steer: 0,
+  handbrake: false,
+  fireTurret: false,
+};
+
+const SUPPORTS_POINTER =
+  typeof window !== 'undefined' && 'PointerEvent' in window;
+
 export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
   vehicle,
   controlMode,
   tiltSensitivity,
-  hordeEscapeActive,
   onChangeControlMode,
   onVehicleInput,
   onToggleVehicleCamera,
   onHonkHorn,
-  onRefuel,
-  onRepair,
-  onTriggerPackedHorde,
   onExitVehicle,
 }) => {
-  const [padLeft, setPadLeft] = useState(false);
-  const [padRight, setPadRight] = useState(false);
-  const [driveCruise, setDriveCruise] = useState(false);
-  const [gasHeld, setGasHeld] = useState(false);
-  const [brakeHeld, setBrakeHeld] = useState(false);
-  const [revHeld, setRevHeld] = useState(false);
-  const [handbrakeHeld, setHandbrakeHeld] = useState(false);
-  const [turretHeld, setTurretHeld] = useState(false);
+  const [pressed, setPressed] = useState<PressedVisualState>(INITIAL_PRESSED);
 
   // Tilt Controls state
   const [tiltAvailable, setTiltAvailable] = useState(false);
@@ -59,36 +89,240 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
 
   // Virtual Steering Wheel state (-1..1 mapped to ±135 deg)
   const [wheelSteer, setWheelSteer] = useState(0);
-  const wheelDraggingRef = useRef(false);
+
+  // Stable refs so high-frequency HUD re-renders NEVER reset or drop held inputs
+  const onVehicleInputRef = useRef(onVehicleInput);
+  onVehicleInputRef.current = onVehicleInput;
+
+  const controlModeRef = useRef(controlMode);
+  controlModeRef.current = controlMode;
+
+  // Per-control active pointer/touch IDs so multi-touch (e.g. LEFT + GAS + FIRE MG) works seamlessly
+  const activeIdsRef = useRef<Record<HoldControlKey, Set<number>>>({
+    left: new Set<number>(),
+    right: new Set<number>(),
+    gas: new Set<number>(),
+    brake: new Set<number>(),
+    reverse: new Set<number>(),
+    handbrake: new Set<number>(),
+    turret: new Set<number>(),
+  });
+  // Track which pointer IDs came from touch so a window touchend (touches.length === 0) can sweep any missed iOS pointerup
+  const touchPointerIdsRef = useRef<Set<number>>(new Set<number>());
+
+  const wheelPointerIdRef = useRef<number | null>(null);
+  const wheelIsTouchRef = useRef(false);
   const wheelCenterRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const wheelStartAngleRef = useRef(0);
   const wheelBaseSteerRef = useRef(0);
-  const gasDownAtRef = useRef(0);
+  const wheelSteerRef = useRef(0);
 
-  // Sync Option A Pad steering whenever left/right pad changes
-  useEffect(() => {
-    if (controlMode !== 'pad') return;
-    const steer = (padRight ? 1 : 0) - (padLeft ? 1 : 0);
-    onVehicleInput({ steer });
-  }, [controlMode, padLeft, padRight, onVehicleInput]);
+  // Refs to continuous-hold touch zones so we can attach non-passive touchstart/touchmove preventDefault (iOS Safari)
+  const leftZoneRef = useRef<HTMLDivElement | null>(null);
+  const rightZoneRef = useRef<HTMLDivElement | null>(null);
+  const turretZoneRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset controls cleanly when switching modes or exiting vehicle
-  useEffect(() => {
-    onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false, fireTurret: false });
-    setPadLeft(false);
-    setPadRight(false);
-    setDriveCruise(false);
-    setGasHeld(false);
-    setBrakeHeld(false);
-    setRevHeld(false);
-    setHandbrakeHeld(false);
-    setTurretHeld(false);
+  const emitHoldStateToEngine = useCallback((onlyKey?: HoldControlKey) => {
+    const sets = activeIdsRef.current;
+    const leftActive = sets.left.size > 0;
+    const rightActive = sets.right.size > 0;
+    const gasActive = sets.gas.size > 0;
+    const brakeActive = sets.brake.size > 0;
+    const reverseActive = sets.reverse.size > 0;
+    const handbrakeActive = sets.handbrake.size > 0;
+    const turretActive = sets.turret.size > 0;
+
+    setPressed((prev) => {
+      if (
+        prev.left === leftActive &&
+        prev.right === rightActive &&
+        prev.gas === gasActive &&
+        prev.brake === brakeActive &&
+        prev.reverse === reverseActive &&
+        prev.handbrake === handbrakeActive &&
+        prev.turret === turretActive
+      ) {
+        return prev;
+      }
+      return {
+        left: leftActive,
+        right: rightActive,
+        gas: gasActive,
+        brake: brakeActive,
+        reverse: reverseActive,
+        handbrake: handbrakeActive,
+        turret: turretActive,
+      };
+    });
+
+    const partial: Partial<VehicleControlInput> = {};
+
+    if (!onlyKey || onlyKey === 'left' || onlyKey === 'right') {
+      if (controlModeRef.current === 'pad') {
+        partial.steer = (rightActive ? 1 : 0) - (leftActive ? 1 : 0);
+      }
+    }
+    if (!onlyKey || onlyKey === 'gas') {
+      partial.throttle = gasActive ? 1 : 0;
+    }
+    if (!onlyKey || onlyKey === 'brake') {
+      partial.brake = brakeActive ? 1 : 0;
+    }
+    if (!onlyKey || onlyKey === 'reverse') {
+      partial.reverse = reverseActive ? 1 : 0;
+    }
+    if (!onlyKey || onlyKey === 'handbrake') {
+      partial.handbrake = handbrakeActive;
+    }
+    if (!onlyKey || onlyKey === 'turret') {
+      partial.fireTurret = turretActive;
+    }
+
+    onVehicleInputRef.current(partial);
+  }, []);
+
+  const pressControl = useCallback(
+    (key: HoldControlKey, pointerId: number, isTouch: boolean) => {
+      activeIdsRef.current[key].add(pointerId);
+      if (isTouch) {
+        touchPointerIdsRef.current.add(pointerId);
+      }
+      emitHoldStateToEngine(key);
+    },
+    [emitHoldStateToEngine]
+  );
+
+  const releaseControl = useCallback(
+    (key: HoldControlKey, pointerId: number) => {
+      const set = activeIdsRef.current[key];
+      if (!set.has(pointerId)) return;
+      set.delete(pointerId);
+      touchPointerIdsRef.current.delete(pointerId);
+      emitHoldStateToEngine(key);
+    },
+    [emitHoldStateToEngine]
+  );
+
+  const releasePointerEverywhere = useCallback(
+    (pointerId: number) => {
+      let changed = false;
+      const sets = activeIdsRef.current;
+      (Object.keys(sets) as HoldControlKey[]).forEach((key) => {
+        if (sets[key].delete(pointerId)) {
+          changed = true;
+        }
+      });
+      touchPointerIdsRef.current.delete(pointerId);
+      if (changed) {
+        emitHoldStateToEngine();
+      }
+      if (wheelPointerIdRef.current === pointerId) {
+        wheelPointerIdRef.current = null;
+        wheelIsTouchRef.current = false;
+        wheelSteerRef.current = 0;
+        setWheelSteer(0);
+        onVehicleInputRef.current({ steer: 0 });
+      }
+    },
+    [emitHoldStateToEngine]
+  );
+
+  const releaseAllControls = useCallback(() => {
+    const sets = activeIdsRef.current;
+    (Object.keys(sets) as HoldControlKey[]).forEach((key) => {
+      sets[key].clear();
+    });
+    touchPointerIdsRef.current.clear();
+    wheelPointerIdRef.current = null;
+    wheelIsTouchRef.current = false;
+    wheelSteerRef.current = 0;
+    setPressed(INITIAL_PRESSED);
     setWheelSteer(0);
     setTiltSteer(0);
+    onVehicleInputRef.current(ZERO_INPUT);
+  }, []);
+
+  // Reset controls cleanly ONLY when switching controlMode or unmounting (exiting vehicle)
+  useEffect(() => {
+    releaseAllControls();
     return () => {
-      onVehicleInput({ throttle: 0, brake: 0, reverse: 0, steer: 0, handbrake: false, fireTurret: false });
+      releaseAllControls();
     };
-  }, [controlMode, onVehicleInput]);
+  }, [controlMode, releaseAllControls]);
+
+  // Prevent iOS Safari & Android Chrome scroll/zoom/callout gestures on continuous driving zones
+  useEffect(() => {
+    const zones = [leftZoneRef.current, rightZoneRef.current, turretZoneRef.current].filter(
+      (el): el is HTMLDivElement => Boolean(el)
+    );
+    const preventNativeGesture = (e: TouchEvent) => {
+      // Allow range input slider in Tilt mode to remain draggable
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) {
+        return;
+      }
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    zones.forEach((zone) => {
+      zone.addEventListener('touchstart', preventNativeGesture, { passive: false });
+      zone.addEventListener('touchmove', preventNativeGesture, { passive: false });
+    });
+    return () => {
+      zones.forEach((zone) => {
+        zone.removeEventListener('touchstart', preventNativeGesture);
+        zone.removeEventListener('touchmove', preventNativeGesture);
+      });
+    };
+  }, [controlMode, vehicle.isDriver, vehicle.hasMountedGun]);
+
+  // Global safety net: handle pointer up/cancel outside element, lost focus, tab switch, or iOS edge-swipe touch end
+  useEffect(() => {
+    const onWindowPointerUp = (e: PointerEvent) => {
+      releasePointerEverywhere(e.pointerId);
+    };
+
+    const onWindowTouchEnd = (e: TouchEvent) => {
+      // If NO touches remain on screen at all, sweep any lingering touch-originated driving holds
+      if (e.touches.length === 0) {
+        if (touchPointerIdsRef.current.size > 0) {
+          const toRelease = Array.from(touchPointerIdsRef.current);
+          toRelease.forEach((id) => releasePointerEverywhere(id));
+        }
+        if (wheelIsTouchRef.current && wheelPointerIdRef.current !== null) {
+          releasePointerEverywhere(wheelPointerIdRef.current);
+        }
+      }
+    };
+
+    const onWindowBlur = () => {
+      releaseAllControls();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        releaseAllControls();
+      }
+    };
+
+    window.addEventListener('pointerup', onWindowPointerUp, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerUp, { passive: true });
+    window.addEventListener('touchend', onWindowTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onWindowTouchEnd, { passive: true });
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pagehide', onWindowBlur);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+      window.removeEventListener('touchend', onWindowTouchEnd);
+      window.removeEventListener('touchcancel', onWindowTouchEnd);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pagehide', onWindowBlur);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [releaseAllControls, releasePointerEverywhere]);
 
   // Option B: Real DeviceOrientationEvent listener for phone tilt steering
   useEffect(() => {
@@ -108,13 +342,13 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
         setTiltAvailable(true);
         const norm = Math.max(-1, Math.min(1, (rawDeg / 28) * tiltSensitivity));
         setTiltSteer(norm);
-        onVehicleInput({ steer: norm });
+        onVehicleInputRef.current({ steer: norm });
       }
     };
 
     window.addEventListener('deviceorientation', onOrient);
     return () => window.removeEventListener('deviceorientation', onOrient);
-  }, [controlMode, tiltSensitivity, onVehicleInput]);
+  }, [controlMode, tiltSensitivity]);
 
   const requestIosTiltPermission = async () => {
     try {
@@ -133,8 +367,69 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
     }
   };
 
+  // Helper to bind rock-solid continuous press-and-hold pointer + fallback touch events to any driving button
+  const makeHoldButtonHandlers = (key: HoldControlKey) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic / unsupported pointer capture
+      }
+      pressControl(key, e.pointerId, e.pointerType === 'touch');
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      releaseControl(key, e.pointerId);
+    },
+    onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      releaseControl(key, e.pointerId);
+    },
+    onLostPointerCapture: (e: React.PointerEvent<HTMLButtonElement>) => {
+      releaseControl(key, e.pointerId);
+    },
+    // Touch fallback only for environments without PointerEvent support
+    onTouchStart: (e: React.TouchEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (SUPPORTS_POINTER) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        pressControl(key, 10000 + e.changedTouches[i].identifier, true);
+      }
+    },
+    onTouchEnd: (e: React.TouchEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (SUPPORTS_POINTER) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        releaseControl(key, 10000 + e.changedTouches[i].identifier);
+      }
+    },
+    onTouchCancel: (e: React.TouchEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (SUPPORTS_POINTER) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        releaseControl(key, 10000 + e.changedTouches[i].identifier);
+      }
+    },
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+    },
+  });
+
   // Option C: Rotatable On-Screen Virtual Steering Wheel pointer handlers
   const handleWheelDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
     wheelCenterRef.current = {
@@ -145,13 +440,19 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
       e.clientY - wheelCenterRef.current.y,
       e.clientX - wheelCenterRef.current.x
     );
-    wheelBaseSteerRef.current = wheelSteer;
-    wheelDraggingRef.current = true;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    wheelBaseSteerRef.current = wheelSteerRef.current;
+    wheelPointerIdRef.current = e.pointerId;
+    wheelIsTouchRef.current = e.pointerType === 'touch';
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
 
   const handleWheelMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!wheelDraggingRef.current) return;
+    if (wheelPointerIdRef.current !== e.pointerId) return;
+    e.preventDefault();
     e.stopPropagation();
     const curAngle = Math.atan2(
       e.clientY - wheelCenterRef.current.y,
@@ -161,82 +462,32 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
     while (delta > Math.PI) delta -= Math.PI * 2;
     while (delta < -Math.PI) delta += Math.PI * 2;
     const nextSteer = Math.max(-1, Math.min(1, wheelBaseSteerRef.current + delta / 2.2));
+    wheelSteerRef.current = nextSteer;
     setWheelSteer(nextSteer);
-    onVehicleInput({ steer: nextSteer });
+    onVehicleInputRef.current({ steer: nextSteer });
   };
 
-  const handleWheelUp = () => {
-    wheelDraggingRef.current = false;
-    setWheelSteer(0);
-    onVehicleInput({ steer: 0 });
-  };
-
-  // Smooth Tap-to-Drive GAS: a single tap engages continuous smooth forward driving (no tap-tap-tap!).
-  // Tapping GAS again while cruising OR pressing BRAKE / REV / DRIFT disengages cleanly.
-  const handleGasDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const handleWheelUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (wheelPointerIdRef.current !== e.pointerId) return;
     e.stopPropagation();
     try {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
     } catch {
       // ignore
     }
-    gasDownAtRef.current = performance.now();
-    if (driveCruise) {
-      // Tapping GAS while already cruising smoothly toggles cruise off
-      setDriveCruise(false);
-      setGasHeld(false);
-      onVehicleInput({ throttle: 0 });
-    } else {
-      setDriveCruise(true);
-      setGasHeld(true);
-      setBrakeHeld(false);
-      setRevHeld(false);
-      onVehicleInput({ throttle: 1, brake: 0, reverse: 0 });
-    }
-  };
-
-  const handleGasUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    setGasHeld(false);
-    // Keep cruise engaged after tapping GAS so the car glides forward effortlessly without tap-tap-tap!
-    // Only if held for a long press (>650ms) and released, keep cruising smoothly until brake/stop is pressed.
-    if (driveCruise) {
-      onVehicleInput({ throttle: 1 });
-    }
-  };
-
-  const setPedal = (
-    pedal: 'brake' | 'reverse' | 'handbrake',
-    active: boolean
-  ) => {
-    if (active) {
-      // Any brake, reverse, or drift pedal immediately cancels cruise gas
-      setDriveCruise(false);
-      setGasHeld(false);
-    }
-    if (pedal === 'brake') {
-      setBrakeHeld(active);
-      onVehicleInput({ brake: active ? 1 : 0, throttle: active ? 0 : driveCruise ? 1 : 0 });
-    } else if (pedal === 'reverse') {
-      setRevHeld(active);
-      onVehicleInput({ reverse: active ? 1 : 0, throttle: active ? 0 : driveCruise ? 1 : 0 });
-    } else {
-      setHandbrakeHeld(active);
-      onVehicleInput({ handbrake: active, throttle: active ? 0 : driveCruise ? 1 : 0 });
-    }
-  };
-
-  const setTurretFire = (active: boolean) => {
-    setTurretHeld(active);
-    onVehicleInput({ fireTurret: active });
+    wheelPointerIdRef.current = null;
+    wheelIsTouchRef.current = false;
+    wheelSteerRef.current = 0;
+    setWheelSteer(0);
+    onVehicleInputRef.current({ steer: 0 });
   };
 
   const visualAngleDeg =
     controlMode === 'wheel'
       ? wheelSteer * 135
       : vehicle.steeringAngle * 135;
-
-  const gasActive = driveCruise || gasHeld;
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none">
@@ -269,6 +520,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
 
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={onToggleVehicleCamera}
               className="flex items-center gap-1 px-2 py-1 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-[10px] text-white cursor-pointer"
               title="Toggle Camera (V)"
@@ -277,6 +529,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
               <span className="hidden sm:inline">{vehicle.cameraMode === 'interior' ? 'In' : 'Out'}</span>
             </button>
             <button
+              type="button"
               onClick={onHonkHorn}
               className="p-1 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-amber-300 cursor-pointer"
               title="Horn (H)"
@@ -284,6 +537,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
               <Volume2 className="w-3 h-3" />
             </button>
             <button
+              type="button"
               onClick={onExitVehicle}
               className="flex items-center gap-1 px-2 py-1 rounded bg-red-900/80 hover:bg-red-700 border border-red-400/40 text-[10px] font-bold text-white cursor-pointer"
               title="Exit Vehicle (E)"
@@ -305,6 +559,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
             ).map((m) => (
               <button
                 key={m.id}
+                type="button"
                 onClick={() => onChangeControlMode(m.id)}
                 className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
                   controlMode === m.id
@@ -321,251 +576,221 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
 
       {/* MOUNTED HEAVY MACHINE GUN TRIGGER FOR OPEN TRUCKS (Driver & Passengers!) */}
       {vehicle.hasMountedGun && (
-        <div className="fixed bottom-36 right-4 pointer-events-auto touch-none">
+        <div
+          ref={turretZoneRef}
+          className="fixed bottom-36 right-4 pointer-events-auto drive-control-surface"
+        >
           <button
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore
-              }
-              setTurretFire(true);
-            }}
-            onPointerUp={() => setTurretFire(false)}
-            onPointerCancel={() => setTurretFire(false)}
-            className={`w-20 h-16 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer shadow-lg ${
-              turretHeld
-                ? 'bg-amber-500 border-amber-200 text-[#0B0E11]'
+            type="button"
+            {...makeHoldButtonHandlers('turret')}
+            className={`drive-control-surface w-20 h-16 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer shadow-lg transition-transform ${
+              pressed.turret
+                ? 'bg-amber-500 border-amber-200 text-[#0B0E11] scale-95'
                 : 'bg-red-950/90 border-amber-400/75 text-amber-200 hover:bg-red-900'
             }`}
-            title="Fire Mounted .50-Cal Machine Gun (Click / F)"
+            title="Hold to Fire Mounted .50-Cal Machine Gun (Click / F)"
           >
-            <span className="text-base leading-none">⊕</span>
-            <span className="mt-0.5">FIRE MG</span>
+            <span className="text-base leading-none pointer-events-none">⊕</span>
+            <span className="mt-0.5 pointer-events-none">FIRE MG</span>
           </button>
         </div>
       )}
 
-      {/* LEFT SIDE STEERING INTERFACE (Tucked neatly at bottom-left corner) */}
+      {/* LEFT SIDE STEERING INTERFACE (Continuous press-and-hold Left / Right, Tilt, or Virtual Wheel) */}
       {vehicle.isDriver && (
-      <>
-      <div className="fixed bottom-4 left-4 pointer-events-auto touch-none">
-        {controlMode === 'pad' && (
-          <div className="flex items-center gap-3">
-            <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // ignore
-                }
-                setPadLeft(true);
-              }}
-              onPointerUp={() => setPadLeft(false)}
-              onPointerCancel={() => setPadLeft(false)}
-              className={`w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer ${
-                padLeft
-                  ? 'bg-amber-500 border-amber-200 text-[#0B0E11]'
-                  : 'bg-[#0e141c]/90 border-white/25 text-white'
-              }`}
-            >
-              <ChevronLeft className="w-8 h-8" />
-              <span>LEFT</span>
-            </button>
-            <button
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                try {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                } catch {
-                  // ignore
-                }
-                setPadRight(true);
-              }}
-              onPointerUp={() => setPadRight(false)}
-              onPointerCancel={() => setPadRight(false)}
-              className={`w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer ${
-                padRight
-                  ? 'bg-amber-500 border-amber-200 text-[#0B0E11]'
-                  : 'bg-[#0e141c]/90 border-white/25 text-white'
-              }`}
-            >
-              <ChevronRight className="w-8 h-8" />
-              <span>RIGHT</span>
-            </button>
-          </div>
-        )}
-
-        {controlMode === 'tilt' && (
-          <div className="w-56 bg-[#0d131a]/92 border border-amber-500/40 rounded-lg p-3 space-y-2 text-xs">
-            <div className="flex items-center justify-between text-amber-400 font-semibold">
-              <span className="flex items-center gap-1.5">
-                <Smartphone className="w-4 h-4" /> Tilt Steering
-              </span>
-              <span className="font-mono-nums text-[10px] text-slate-300">
-                {Math.round(tiltSteer * 45)}°
-              </span>
-            </div>
-            {tiltPermissionNeeded && (
-              <button
-                onClick={requestIosTiltPermission}
-                className="w-full py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-[#0B0E11] font-bold text-[11px] cursor-pointer"
-              >
-                Enable Phone Tilt Sensor
-              </button>
-            )}
-            <div className="relative h-3 bg-black/70 rounded-full border border-white/15 overflow-hidden">
-              <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white/30" />
-              <div
-                className="absolute top-0 bottom-0 w-4 rounded-full bg-amber-400 -translate-x-1/2"
-                style={{ left: `${50 + tiltSteer * 44}%` }}
-              />
-            </div>
-            <div className="space-y-1">
-              <div className="flex justify-between text-[10px] text-slate-400">
-                <span>{tiltAvailable ? 'Gyro Active' : 'Tilt or Slide to Steer'}</span>
-                <span>L / R</span>
+        <>
+          <div
+            ref={leftZoneRef}
+            className="fixed bottom-4 left-4 pointer-events-auto drive-control-surface"
+          >
+            {controlMode === 'pad' && (
+              <div className="flex items-center gap-3 drive-control-surface">
+                <button
+                  type="button"
+                  aria-label="Steer Left"
+                  {...makeHoldButtonHandlers('left')}
+                  className={`drive-control-surface w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer transition-transform ${
+                    pressed.left
+                      ? 'bg-amber-500 border-amber-200 text-[#0B0E11] scale-95 shadow-[0_0_16px_rgba(245,158,11,0.5)]'
+                      : 'bg-[#0e141c]/90 border-white/25 text-white'
+                  }`}
+                >
+                  <ChevronLeft className="w-8 h-8 pointer-events-none" />
+                  <span className="pointer-events-none">LEFT</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Steer Right"
+                  {...makeHoldButtonHandlers('right')}
+                  className={`drive-control-surface w-20 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-bold text-xs cursor-pointer transition-transform ${
+                    pressed.right
+                      ? 'bg-amber-500 border-amber-200 text-[#0B0E11] scale-95 shadow-[0_0_16px_rgba(245,158,11,0.5)]'
+                      : 'bg-[#0e141c]/90 border-white/25 text-white'
+                  }`}
+                >
+                  <ChevronRight className="w-8 h-8 pointer-events-none" />
+                  <span className="pointer-events-none">RIGHT</span>
+                </button>
               </div>
-              <input
-                type="range"
-                min={-1}
-                max={1}
-                step={0.05}
-                value={tiltSteer}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setTiltSteer(v);
-                  onVehicleInput({ steer: v });
-                }}
-                onPointerUp={() => {
-                  if (!tiltAvailable) {
-                    setTiltSteer(0);
-                    onVehicleInput({ steer: 0 });
-                  }
-                }}
-                className="w-full accent-amber-500"
-              />
-            </div>
-          </div>
-        )}
+            )}
 
-        {controlMode === 'wheel' && (
-          <div className="flex flex-col items-center gap-1.5">
-            <div
-              onPointerDown={handleWheelDown}
-              onPointerMove={handleWheelMove}
-              onPointerUp={handleWheelUp}
-              onPointerCancel={handleWheelUp}
-              className="w-36 h-36 rounded-full bg-[#0c1118]/85 border border-white/15 flex items-center justify-center cursor-grab active:cursor-grabbing"
-            >
-              <svg
-                viewBox="0 0 140 140"
-                className="w-32 h-32 pointer-events-none"
-                style={{ transform: `rotate(${visualAngleDeg}deg)` }}
+            {controlMode === 'tilt' && (
+              <div className="w-56 bg-[#0d131a]/92 border border-amber-500/40 rounded-lg p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between text-amber-400 font-semibold">
+                  <span className="flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4" /> Tilt Steering
+                  </span>
+                  <span className="font-mono-nums text-[10px] text-slate-300">
+                    {Math.round(tiltSteer * 45)}°
+                  </span>
+                </div>
+                {tiltPermissionNeeded && (
+                  <button
+                    type="button"
+                    onClick={requestIosTiltPermission}
+                    className="w-full py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-[#0B0E11] font-bold text-[11px] cursor-pointer"
+                  >
+                    Enable Phone Tilt Sensor
+                  </button>
+                )}
+                <div className="relative h-3 bg-black/70 rounded-full border border-white/15 overflow-hidden">
+                  <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white/30" />
+                  <div
+                    className="absolute top-0 bottom-0 w-4 rounded-full bg-amber-400 -translate-x-1/2"
+                    style={{ left: `${50 + tiltSteer * 44}%` }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] text-slate-400">
+                    <span>{tiltAvailable ? 'Gyro Active' : 'Tilt or Slide to Steer'}</span>
+                    <span>L / R</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={tiltSteer}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setTiltSteer(v);
+                      onVehicleInputRef.current({ steer: v });
+                    }}
+                    onPointerUp={() => {
+                      if (!tiltAvailable) {
+                        setTiltSteer(0);
+                        onVehicleInputRef.current({ steer: 0 });
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      if (!tiltAvailable) {
+                        setTiltSteer(0);
+                        onVehicleInputRef.current({ steer: 0 });
+                      }
+                    }}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {controlMode === 'wheel' && (
+              <div className="flex flex-col items-center gap-1.5 drive-control-surface">
+                <div
+                  onPointerDown={handleWheelDown}
+                  onPointerMove={handleWheelMove}
+                  onPointerUp={handleWheelUp}
+                  onPointerCancel={handleWheelUp}
+                  onLostPointerCapture={handleWheelUp}
+                  onContextMenu={(e) => e.preventDefault()}
+                  className="drive-control-surface w-36 h-36 rounded-full bg-[#0c1118]/85 border border-white/15 flex items-center justify-center cursor-grab active:cursor-grabbing"
+                >
+                  <svg
+                    viewBox="0 0 140 140"
+                    className="w-32 h-32 pointer-events-none"
+                    style={{ transform: `rotate(${visualAngleDeg}deg)` }}
+                  >
+                    <circle cx="70" cy="70" r="56" fill="none" stroke="#1f2937" strokeWidth="14" />
+                    <circle cx="70" cy="70" r="56" fill="none" stroke="#475569" strokeWidth="2" />
+                    <rect x="65" y="7" width="10" height="14" rx="2" fill="#dc2626" />
+                    <line x1="20" y1="70" x2="120" y2="70" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
+                    <line x1="70" y1="70" x2="70" y2="120" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
+                    <circle cx="70" cy="70" r="18" fill="#0f172a" stroke="#f59e0b" strokeWidth="2.5" />
+                    <circle cx="70" cy="70" r="6" fill="#f59e0b" />
+                  </svg>
+                </div>
+                <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-[#0b1016]/85 px-2 py-0.5 rounded border border-white/10 pointer-events-none">
+                  <Compass className="w-3 h-3 text-amber-400" /> Drag Wheel to Steer
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT SIDE PEDALS: Continuous Hold-to-Drive GAS, BRAKE, REV, DRIFT */}
+          <div
+            ref={rightZoneRef}
+            className="fixed bottom-4 right-4 pointer-events-auto drive-control-surface flex items-end gap-2"
+          >
+            <div className="flex flex-col gap-2 drive-control-surface">
+              <button
+                type="button"
+                aria-label="Handbrake Drift"
+                {...makeHoldButtonHandlers('handbrake')}
+                className={`drive-control-surface w-16 h-12 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer transition-transform ${
+                  pressed.handbrake
+                    ? 'bg-red-600 border-red-200 text-white scale-95 shadow-[0_0_14px_rgba(239,68,68,0.5)]'
+                    : 'bg-[#121820]/92 border-red-500/50 text-red-300'
+                }`}
               >
-                <circle cx="70" cy="70" r="56" fill="none" stroke="#1f2937" strokeWidth="14" />
-                <circle cx="70" cy="70" r="56" fill="none" stroke="#475569" strokeWidth="2" />
-                <rect x="65" y="7" width="10" height="14" rx="2" fill="#dc2626" />
-                <line x1="20" y1="70" x2="120" y2="70" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
-                <line x1="70" y1="70" x2="70" y2="120" stroke="#334155" strokeWidth="10" strokeLinecap="round" />
-                <circle cx="70" cy="70" r="18" fill="#0f172a" stroke="#f59e0b" strokeWidth="2.5" />
-                <circle cx="70" cy="70" r="6" fill="#f59e0b" />
-              </svg>
+                <span className="pointer-events-none">DRIFT</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Reverse"
+                {...makeHoldButtonHandlers('reverse')}
+                className={`drive-control-surface w-16 h-14 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer transition-transform ${
+                  pressed.reverse
+                    ? 'bg-amber-500 border-amber-200 text-[#0B0E11] scale-95 shadow-[0_0_14px_rgba(245,158,11,0.5)]'
+                    : 'bg-[#121820]/92 border-amber-500/45 text-amber-300'
+                }`}
+              >
+                <span className="pointer-events-none">REV</span>
+              </button>
             </div>
-            <div className="flex items-center gap-1 text-[10px] text-slate-300 bg-[#0b1016]/85 px-2 py-0.5 rounded border border-white/10">
-              <Compass className="w-3 h-3 text-amber-400" /> Drag Wheel to Steer
-            </div>
+
+            {/* Hold-to-Brake Pedal */}
+            <button
+              type="button"
+              aria-label="Brake"
+              {...makeHoldButtonHandlers('brake')}
+              className={`drive-control-surface w-16 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer transition-transform ${
+                pressed.brake
+                  ? 'bg-red-600 border-red-200 text-white scale-95 shadow-[0_0_16px_rgba(239,68,68,0.55)]'
+                  : 'bg-[#141b24]/92 border-white/25 text-slate-200'
+              }`}
+              title="Press and hold to brake smoothly"
+            >
+              <span className="text-lg leading-none pointer-events-none">■</span>
+              <span className="mt-1 pointer-events-none">BRAKE</span>
+            </button>
+
+            {/* Hold-to-Accelerate GAS Pedal */}
+            <button
+              type="button"
+              aria-label="Accelerate"
+              {...makeHoldButtonHandlers('gas')}
+              className={`drive-control-surface w-18 h-28 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-sm tracking-wider cursor-pointer transition-transform ${
+                pressed.gas
+                  ? 'bg-emerald-500 border-emerald-200 text-[#0B0E11] scale-95 shadow-[0_0_18px_rgba(16,185,129,0.6)]'
+                  : 'bg-emerald-950/90 border-emerald-400/60 text-emerald-300'
+              }`}
+              title="Press and hold to accelerate continuously"
+            >
+              <span className="text-xl leading-none pointer-events-none">▲</span>
+              <span className="mt-1 pointer-events-none">GAS</span>
+            </button>
           </div>
-        )}
-      </div>
-
-      {/* RIGHT SIDE PEDALS: Smooth Tap-to-Drive GAS, Brake, Reverse, Drift */}
-      <div className="fixed bottom-4 right-4 pointer-events-auto touch-none flex items-end gap-2">
-        <div className="flex flex-col gap-2">
-          <button
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore
-              }
-              setPedal('handbrake', true);
-            }}
-            onPointerUp={() => setPedal('handbrake', false)}
-            onPointerCancel={() => setPedal('handbrake', false)}
-            className={`w-16 h-12 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer ${
-              handbrakeHeld
-                ? 'bg-red-600 border-red-200 text-white'
-                : 'bg-[#121820]/92 border-red-500/50 text-red-300'
-            }`}
-          >
-            DRIFT
-          </button>
-          <button
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              try {
-                e.currentTarget.setPointerCapture(e.pointerId);
-              } catch {
-                // ignore
-              }
-              setPedal('reverse', true);
-            }}
-            onPointerUp={() => setPedal('reverse', false)}
-            onPointerCancel={() => setPedal('reverse', false)}
-            className={`w-16 h-14 rounded-lg border-2 font-display font-bold text-xs tracking-wider cursor-pointer ${
-              revHeld
-                ? 'bg-amber-500 border-amber-200 text-[#0B0E11]'
-                : 'bg-[#121820]/92 border-amber-500/45 text-amber-300'
-            }`}
-          >
-            REV
-          </button>
-        </div>
-
-        {/* Brake / Stop Pedal */}
-        <button
-          onPointerDown={(e) => {
-            e.stopPropagation();
-            try {
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } catch {
-              // ignore
-            }
-            setPedal('brake', true);
-          }}
-          onPointerUp={() => setPedal('brake', false)}
-          onPointerCancel={() => setPedal('brake', false)}
-          className={`w-16 h-20 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-xs tracking-wider cursor-pointer ${
-            brakeHeld
-              ? 'bg-red-600 border-red-200 text-white'
-              : 'bg-[#141b24]/92 border-white/25 text-slate-200'
-          }`}
-        >
-          <span className="text-lg leading-none">■</span>
-          <span className="mt-1">BRAKE</span>
-        </button>
-
-        {/* Tap-Once-To-Drive Accelerator Pedal */}
-        <button
-          onPointerDown={handleGasDown}
-          onPointerUp={handleGasUp}
-          onPointerCancel={handleGasUp}
-          className={`w-18 h-28 rounded-xl border-2 flex flex-col items-center justify-center font-display font-bold text-sm tracking-wider cursor-pointer transition-colors ${
-            gasActive
-              ? 'bg-emerald-500 border-emerald-200 text-[#0B0E11] shadow-[0_0_18px_rgba(16,185,129,0.55)]'
-              : 'bg-emerald-950/90 border-emerald-400/60 text-emerald-300'
-          }`}
-          title="Tap once to drive smoothly — tap again or Brake to stop"
-        >
-          <span className="text-xl leading-none">▲</span>
-          <span className="mt-1">{gasActive ? 'DRIVE' : 'GAS'}</span>
-        </button>
-      </div>
-      </>
+        </>
       )}
     </div>
   );

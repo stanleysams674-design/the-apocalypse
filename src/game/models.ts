@@ -37,6 +37,25 @@ export interface ArticulatedHumanRig {
   leftBrow?: THREE.Mesh;
   rightBrow?: THREE.Mesh;
   shadowMeshes?: THREE.Mesh[];
+  contactShadow?: THREE.Mesh;
+  baseHeightScale: number;
+}
+
+export interface VehicleSeatSpec {
+  /** Local position inside chassisGroup where the character's hips (pelvis/spine pivot) rest */
+  hipPos: THREE.Vector3;
+  /** Local yaw rotation inside chassisGroup (0 = facing forward +Z) */
+  yaw: number;
+  /** Interior ceiling underside Y directly above this seat */
+  ceilingY: number;
+  /** Cabin/bed floor Y directly beneath this seat */
+  floorY: number;
+  /** Natural backrest recline in radians (negative leans torso slightly back into seat) */
+  recline: number;
+  /** Target ergonomic seated scale before strict ceiling clearance clamp */
+  seatScale: number;
+  /** Role determines seated driving, passenger, open-bed seated, or MG gunner posture */
+  role: 'driver' | 'passenger' | 'bed_passenger' | 'bed_gunner';
 }
 
 export interface VehicleRig {
@@ -50,6 +69,8 @@ export interface VehicleRig {
   interiorCamAnchor: THREE.Vector3;
   driverSeat: THREE.Vector3;
   passengerSeats: THREE.Vector3[];
+  /** Per-seat calibrated specs: index 0 = driver, indices 1..5 = passengers 0..4 */
+  seatSpecs: VehicleSeatSpec[];
   headlights: THREE.SpotLight[];
   headlightGlows: THREE.Mesh[];
   sirenBar?: THREE.Mesh;
@@ -1248,8 +1269,9 @@ export function createCharacterModel(
   });
 
   // Ground contact shadow
+  let contactShadow: THREE.Mesh | undefined;
   if (shared?.contactShadow) {
-    const shadow = new THREE.Mesh(
+    contactShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(1.15, 1.15),
       new THREE.MeshBasicMaterial({
         map: shared.contactShadow,
@@ -1258,9 +1280,9 @@ export function createCharacterModel(
         opacity: 0.54,
       })
     );
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.02;
-    root.add(shadow);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.02;
+    root.add(contactShadow);
   }
 
   // --- SEAMLESS ANATOMICAL PELVIS + LEGS (no ball-joint knee spheres) ---
@@ -1696,7 +1718,151 @@ export function createCharacterModel(
     statusHalo,
     mouthCavity,
     lowerLip,
+    contactShadow,
+    baseHeightScale: charDef.heightScale,
   };
+}
+
+/**
+ * Computes the exact seated ergonomic scale for a character in a specific vehicle seat,
+ * guaranteeing that even the tallest character builds and tallest hairstyles (e.g. afro/spiky)
+ * remain strictly below the vehicle's interior ceiling while preserving natural proportions.
+ */
+export function computeSeatedScaleForSeat(
+  baseHeightScale: number,
+  seat: VehicleSeatSpec
+): number {
+  if (seat.role === 'bed_gunner') {
+    return THREE.MathUtils.clamp(baseHeightScale * 0.92, 0.82, 0.98);
+  }
+  // Subtle natural height variation across characters (~±4%) centered on seat.seatScale
+  const relativeHeight = THREE.MathUtils.clamp(baseHeightScale / 1.0, 0.91, 1.11);
+  const desiredScale = seat.seatScale * (0.94 + (relativeHeight - 0.91) * 0.45);
+  if (seat.role === 'bed_passenger') {
+    return THREE.MathUtils.clamp(desiredScale, 0.78, 0.92);
+  }
+  // Strict roof-clearance invariant:
+  // In bodyGroup local space, hip pivot = 0.88 and tallest hair top (afro) = 1.994 => 1.114 above hip.
+  const availHeadroom = Math.max(0.55, seat.ceilingY - seat.hipPos.y - 0.05);
+  const cosRecline = Math.cos(seat.recline);
+  const maxSafeScale = availHeadroom / (1.114 * cosRecline);
+  return THREE.MathUtils.clamp(Math.min(desiredScale, maxSafeScale), 0.62, 0.94);
+}
+
+/**
+ * Positions, scales, and animates any ArticulatedHumanRig cleanly inside a vehicle seat
+ * (attached directly to vehicle.rig.chassisGroup so suspension pitch/roll stay locked).
+ */
+export function applyVehicleSeatPose(
+  rig: ArticulatedHumanRig,
+  seat: VehicleSeatSpec,
+  steeringAngle: number,
+  timeSec: number,
+  turretLocalYaw = 0
+): void {
+  const effectiveScale = computeSeatedScaleForSeat(rig.baseHeightScale, seat);
+  const breathe = Math.sin(timeSec * 2.4) * 0.006;
+
+  if (rig.contactShadow) rig.contactShadow.visible = false;
+
+  if (seat.role === 'bed_gunner') {
+    // Open truck-bed gunner standing crouched behind the .50-cal MG spade grips
+    rig.root.position.set(seat.hipPos.x, seat.floorY, seat.hipPos.z);
+    rig.root.rotation.set(0, turretLocalYaw, 0);
+    rig.bodyGroup.scale.setScalar(effectiveScale);
+    rig.bodyGroup.position.set(0, -0.08 + breathe, 0);
+    rig.weaponMount.visible = false;
+
+    rig.leftLeg.rotation.set(-0.26, 0, -0.07);
+    rig.rightLeg.rotation.set(0.18, 0, 0.07);
+    rig.leftKnee.rotation.set(0.38, 0, 0);
+    rig.rightKnee.rotation.set(0.32, 0, 0);
+    rig.spineGroup.rotation.set(0.16, 0, 0);
+    rig.headGroup.rotation.set(-0.1, 0, 0);
+    rig.leftArm.rotation.set(-1.12, 0, 0.14);
+    rig.rightArm.rotation.set(-1.12, 0, -0.14);
+    rig.leftElbow.rotation.set(-0.56, 0, 0);
+    rig.rightElbow.rotation.set(-0.56, 0, 0);
+    return;
+  }
+
+  // Seated hip placement: align hip pivot (0.88 * effectiveScale) cleanly onto seat.hipPos!
+  rig.root.position.set(seat.hipPos.x, seat.hipPos.y, seat.hipPos.z);
+  rig.root.rotation.set(0, seat.yaw, 0);
+  rig.bodyGroup.scale.setScalar(effectiveScale);
+  rig.bodyGroup.position.set(0, -0.88 * effectiveScale + breathe, 0);
+  rig.weaponMount.visible = false;
+
+  // Adaptive analytical knee bend from exact vertical legroom between seat hip and floorpan so
+  // boots ALWAYS rest naturally inside the footwell and never protrude beneath the car floor!
+  const legroom = Math.max(0.18, seat.hipPos.y - seat.floorY);
+  const isLowCockpit = legroom < 0.34;
+  const hipBend = isLowCockpit ? -1.52 : -1.46;
+  const maxBootDrop = Math.max(0.15, legroom - 0.02);
+  const cosCalf = THREE.MathUtils.clamp(
+    (maxBootDrop / Math.max(0.5, effectiveScale) - 0.41 * Math.cos(hipBend)) / 0.48,
+    0.25,
+    0.96
+  );
+  const calfWorldPitch = -Math.acos(cosCalf);
+  const kneeBend = THREE.MathUtils.clamp(calfWorldPitch - hipBend, 0.35, 1.42);
+
+  rig.leftLeg.rotation.set(hipBend, 0, -0.05);
+  rig.rightLeg.rotation.set(hipBend, 0, 0.05);
+  rig.leftKnee.rotation.set(kneeBend, 0, 0);
+  rig.rightKnee.rotation.set(kneeBend, 0, 0);
+
+  // Natural backrest recline + counter-pitched head looking cleanly forward through the windshield
+  const bodyRollReact = THREE.MathUtils.clamp(-steeringAngle * 0.045, -0.06, 0.06);
+  rig.spineGroup.rotation.set(seat.recline, 0, bodyRollReact);
+  rig.headGroup.rotation.set(
+    -seat.recline * 0.72,
+    seat.role === 'driver' ? -steeringAngle * 0.22 : -steeringAngle * 0.12,
+    -bodyRollReact * 0.5
+  );
+
+  if (seat.role === 'driver') {
+    // Both arms reaching naturally forward to grip the steering wheel rim & turning with steeringAngle
+    const steerArmDelta = THREE.MathUtils.clamp(steeringAngle, -1, 1) * 0.16;
+    rig.leftArm.rotation.set(-0.98 - steerArmDelta, 0, 0.14);
+    rig.rightArm.rotation.set(-0.98 + steerArmDelta, 0, -0.14);
+    rig.leftElbow.rotation.set(-0.62, 0, 0);
+    rig.rightElbow.rotation.set(-0.62, 0, 0);
+  } else if (seat.role === 'bed_passenger') {
+    // Open truck-bed passenger holding securely onto knees / bed rail
+    rig.leftArm.rotation.set(-0.62, 0, 0.16);
+    rig.rightArm.rotation.set(-0.62, 0, -0.16);
+    rig.leftElbow.rotation.set(-0.88, 0, 0);
+    rig.rightElbow.rotation.set(-0.88, 0, 0);
+  } else {
+    // Enclosed cabin passenger: relaxed seated posture with forearms resting naturally on lap
+    rig.leftArm.rotation.set(-0.56, 0, 0.12);
+    rig.rightArm.rotation.set(-0.58, 0, -0.12);
+    rig.leftElbow.rotation.set(-0.96, 0, 0);
+    rig.rightElbow.rotation.set(-0.92, 0, 0);
+  }
+}
+
+/**
+ * Restores a character rig cleanly back to standing world-space scale and neutral joints on vehicle exit.
+ */
+export function resetStandingCharacterRig(rig: ArticulatedHumanRig): void {
+  rig.bodyGroup.scale.setScalar(rig.baseHeightScale);
+  rig.bodyGroup.position.set(0, 0, 0);
+  rig.root.rotation.x = 0;
+  rig.root.rotation.z = 0;
+  rig.weaponMount.visible = true;
+  if (rig.contactShadow) rig.contactShadow.visible = true;
+  rig.leftLeg.rotation.set(0, 0, 0);
+  rig.rightLeg.rotation.set(0, 0, 0);
+  rig.leftKnee.rotation.set(0, 0, 0);
+  rig.rightKnee.rotation.set(0, 0, 0);
+  rig.spineGroup.rotation.set(0, 0, 0);
+  rig.headGroup.rotation.set(0, 0, 0);
+  rig.leftArm.rotation.set(0, 0, 0);
+  rig.rightArm.rotation.set(0, 0, 0);
+  rig.leftElbow.rotation.set(0, 0, 0);
+  rig.rightElbow.rotation.set(0, 0, 0);
 }
 
 function hipRForCoat(build: CharacterDefinition['build']): number {
@@ -2268,6 +2434,7 @@ export function createZombieModel(
     rightKnee: rightL.kneePivot,
     weaponMount,
     shadowMeshes,
+    baseHeightScale: c.scale,
   };
 }
 
@@ -2816,12 +2983,19 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
   const chromeMat = makeMat('#d8e0e8', 0.14, 0.95);
   const darkChrome = makeMat('#475569', 0.24, 0.88);
   const glassMat = new THREE.MeshPhysicalMaterial({
-    color: '#08121e',
-    roughness: 0.05,
-    metalness: 0.85,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    color: '#1b3044',
+    roughness: 0.08,
+    metalness: 0.22,
+    clearcoat: 0.94,
+    clearcoatRoughness: 0.06,
+    transparent: true,
+    opacity: 0.3,
+    depthWrite: false,
+    side: THREE.DoubleSide,
   });
+  const interiorDarkMat = makeMat('#12161c', 0.9, 0.08);
+  const headlinerMat = makeMat('#1c2129', 0.92, 0.05);
+  const seatLeatherMat = makeMat('#1f242d', 0.78, 0.12);
 
   // Ground contact shadow plane beneath vehicle
   const shadowPlane = new THREE.Mesh(
@@ -2858,24 +3032,212 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
   lowerBodyMesh.receiveShadow = true;
   chassisGroup.add(lowerBodyMesh);
 
-  // TIER 2: Tapered Upper Cabin Greenhouse (narrower than lower fenders = unmistakable real car silhouette!)
-  const cabinShape = buildRoundedCarShape(s.cabinProfile, 0.16);
-  const cabinDepth = cabinW - 0.16;
-  const cabinGeo = new THREE.ExtrudeGeometry(cabinShape, {
-    depth: cabinDepth,
-    bevelEnabled: true,
-    bevelThickness: 0.09,
-    bevelSize: 0.065,
-    bevelSegments: 4,
-    curveSegments: 8,
+  // TIER 2: Hollow Framed Upper Cabin Greenhouse (preserves exact silhouette while letting seated
+  // characters remain naturally visible through clear-tinted automotive glass with ZERO solid-block occlusion!)
+  const addFramePillar = (
+    x: number,
+    y1: number,
+    z1: number,
+    y2: number,
+    z2: number,
+    thickX: number,
+    thickZ: number,
+    mat: THREE.Material
+  ) => {
+    const dy = y2 - y1;
+    const dz = z2 - z1;
+    const len = Math.hypot(dy, dz);
+    if (len < 0.02) return;
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(thickX, len, thickZ), mat);
+    pillar.position.set(x, (y1 + y2) * 0.5, (z1 + z2) * 0.5);
+    pillar.rotation.x = Math.atan2(dz, dy);
+    pillar.castShadow = true;
+    chassisGroup.add(pillar);
+  };
+
+  // Extract front/rear greenhouse endpoints from s.cabinProfile so roof & pillars match original silhouette
+  const firstPt = s.cabinProfile[0];
+  const lastPt = s.cabinProfile[s.cabinProfile.length - 1];
+  const cabRoofY = type === 'emergency' ? 1.98 : s.roofY;
+  const roofPts = s.cabinProfile.filter((pt) => Math.abs(pt[1] - cabRoofY) < 0.1);
+  const rearRoofZ =
+    type === 'emergency'
+      ? 0.9
+      : roofPts.length > 0
+        ? Math.min(...roofPts.map((p) => p[0]))
+        : -0.7;
+  const frontRoofZ =
+    type === 'emergency'
+      ? 1.56
+      : roofPts.length > 0
+        ? Math.max(...roofPts.map((p) => p[0]))
+        : 0.52;
+
+  const pillarX = cabinW * 0.47;
+  const roofThick = 0.075;
+  const frontCabRoofLen = Math.max(0.58, frontRoofZ - rearRoofZ);
+  const frontCabRoofCenterZ = (frontRoofZ + rearRoofZ) * 0.5;
+
+  // Sculpted painted roof panel + dark interior headliner underside
+  const roofShell = new THREE.Mesh(
+    new THREE.BoxGeometry(cabinW * 0.96, roofThick, frontCabRoofLen),
+    bodyMat
+  );
+  roofShell.position.set(0, cabRoofY - roofThick * 0.35, frontCabRoofCenterZ);
+  roofShell.castShadow = true;
+  roofShell.receiveShadow = true;
+  chassisGroup.add(roofShell);
+
+  const headliner = new THREE.Mesh(
+    new THREE.BoxGeometry(cabinW * 0.9, 0.024, frontCabRoofLen * 0.96),
+    headlinerMat
+  );
+  headliner.position.set(0, cabRoofY - roofThick * 0.72, frontCabRoofCenterZ);
+  chassisGroup.add(headliner);
+
+  // Left & right A-pillars, rear/C-pillars, roof cant rails, and interior trim pillars
+  [-1, 1].forEach((side) => {
+    const px = side * pillarX;
+    // Sloped A-pillar framing windshield
+    addFramePillar(px, s.beltY - 0.05, lastPt[0] - 0.04, cabRoofY - 0.03, frontRoofZ, 0.085, 0.095, bodyMat);
+    // Upper side roof cant rail
+    const cantRail = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.075, frontCabRoofLen + 0.04), bodyMat);
+    cantRail.position.set(px, cabRoofY - 0.04, frontCabRoofCenterZ);
+    chassisGroup.add(cantRail);
+
+    if (type !== 'emergency') {
+      // Rear C-pillar / D-pillar framing rear glass
+      addFramePillar(
+        px,
+        s.beltY - 0.05,
+        firstPt[0] + 0.04,
+        s.roofY - 0.03,
+        rearRoofZ,
+        0.09,
+        isTruck ? 0.14 : 0.16,
+        bodyMat
+      );
+      // Intermediate C-pillar for long SUV / Offroad / Van greenhouses
+      if (type === 'suv' || type === 'offroad' || type === 'van') {
+        const midRearZ = THREE.MathUtils.lerp(rearRoofZ, frontRoofZ, 0.32);
+        addFramePillar(px, s.beltY - 0.04, midRearZ, s.roofY - 0.04, midRearZ, 0.075, 0.12, matteBlackMat);
+      }
+    } else {
+      // Ambulance front cab rear B-pillar joining into tall paramedic box
+      addFramePillar(px, s.beltY - 0.04, 0.9, cabRoofY - 0.02, 0.9, 0.09, 0.12, bodyMat);
+    }
   });
-  cabinGeo.translate(0, 0, -cabinDepth / 2);
-  cabinGeo.rotateY(-Math.PI / 2);
-  cabinGeo.computeVertexNormals();
-  const cabinMesh = new THREE.Mesh(cabinGeo, bodyMat);
-  cabinMesh.castShadow = true;
-  cabinMesh.receiveShadow = true;
-  chassisGroup.add(cabinMesh);
+
+  // Front windshield top header & rear window header crossbars
+  const frontHeader = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.96, 0.065, 0.095), bodyMat);
+  frontHeader.position.set(0, cabRoofY - 0.03, frontRoofZ);
+  chassisGroup.add(frontHeader);
+
+  if (type !== 'emergency') {
+    const rearHeader = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.96, 0.07, 0.11), bodyMat);
+    rearHeader.position.set(0, s.roofY - 0.03, rearRoofZ);
+    chassisGroup.add(rearHeader);
+  }
+
+  // Open pickup / Raptor rear cab solid lower bulkhead + corner bolsters behind front cab seats
+  if (isTruck) {
+    const cabBackBulkhead = new THREE.Mesh(
+      new THREE.BoxGeometry(cabinW * 0.94, 0.22, 0.09),
+      bodyMat
+    );
+    cabBackBulkhead.position.set(0, s.beltY + 0.07, firstPt[0] + 0.06);
+    chassisGroup.add(cabBackBulkhead);
+  }
+
+  // Ambulance tall rear paramedic box (framed with see-through medical bay side & rear windows!)
+  if (type === 'emergency') {
+    const boxBackZ = -2.8;
+    const boxFrontZ = 0.88;
+    const boxLen = boxFrontZ - boxBackZ;
+    const boxCenterZ = (boxBackZ + boxFrontZ) * 0.5;
+    const boxRoofY = s.roofY; // 2.34
+
+    // Tall ambulance roof deck
+    const ambRoof = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.98, 0.085, boxLen), bodyMat);
+    ambRoof.position.set(0, boxRoofY - 0.04, boxCenterZ);
+    ambRoof.castShadow = true;
+    ambRoof.receiveShadow = true;
+    chassisGroup.add(ambRoof);
+
+    // Front step header above cab roof (1.94..2.34)
+    const ambStep = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.98, 0.42, 0.12), bodyMat);
+    ambStep.position.set(0, 2.14, boxFrontZ - 0.02);
+    ambStep.castShadow = true;
+    chassisGroup.add(ambStep);
+
+    // Solid side upper bands, lower sills & structural corner posts framing side medical windows
+    [-1, 1].forEach((side) => {
+      const sx = side * (cabinW * 0.48);
+      const upperBand = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.22, boxLen), bodyMat);
+      upperBand.position.set(sx, boxRoofY - 0.14, boxCenterZ);
+      const lowerSill = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.28, boxLen), bodyMat);
+      lowerSill.position.set(sx, s.beltY + 0.12, boxCenterZ);
+      const frontPost = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.06, 0.72), bodyMat);
+      frontPost.position.set(sx, 1.8, 0.52);
+      const rearPost = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.06, 0.88), bodyMat);
+      rearPost.position.set(sx, 1.8, -2.36);
+      // Tinted side medical bay glass window so seated rear passengers are visible
+      const bayGlass = new THREE.Mesh(new THREE.PlaneGeometry(2.08, 0.62), glassMat);
+      bayGlass.position.set(side * (cabinW * 0.5 + 0.008), 1.86, -0.88);
+      bayGlass.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+      bayGlass.renderOrder = 5;
+      chassisGroup.add(upperBand, lowerSill, frontPost, rearPost, bayGlass);
+    });
+
+    // Rear ambulance doors framing rear glass
+    [-cabinW * 0.36, cabinW * 0.36].forEach((rx) => {
+      const rearCorner = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.26, 1.06, 0.09), bodyMat);
+      rearCorner.position.set(rx, 1.8, boxBackZ + 0.02);
+      chassisGroup.add(rearCorner);
+    });
+    const rearAmbTop = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.96, 0.24, 0.09), bodyMat);
+    rearAmbTop.position.set(0, boxRoofY - 0.15, boxBackZ + 0.02);
+    const rearAmbBot = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.96, 0.24, 0.09), bodyMat);
+    rearAmbBot.position.set(0, s.beltY + 0.11, boxBackZ + 0.02);
+    chassisGroup.add(rearAmbTop, rearAmbBot);
+  }
+
+  // Cargo Van solid rear quarter panels behind side passenger glass
+  if (type === 'van') {
+    [-1, 1].forEach((side) => {
+      const rearPanel = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.84, 1.32), bodyMat);
+      rearPanel.position.set(side * (cabinW * 0.48), 1.66, -1.86);
+      rearPanel.castShadow = true;
+      chassisGroup.add(rearPanel);
+    });
+  }
+
+  // Dark recessed cabin interior tub & floorpan so looking in shows authentic interior depth
+  const cabinFloorY =
+    type === 'muscle'
+      ? 0.36
+      : type === 'sedan'
+        ? 0.38
+        : type === 'police'
+          ? 0.4
+          : type === 'van'
+            ? 0.52
+            : type === 'pickup'
+              ? 0.54
+              : type === 'suv' || type === 'emergency'
+                ? 0.56
+                : type === 'offroad'
+                  ? 0.6
+                  : 0.64;
+  const cabinIntBackZ = isTruck ? firstPt[0] + 0.14 : Math.max(firstPt[0] + 0.24, -2.25);
+  const cabinIntFrontZ = lastPt[0] - 0.1;
+  const cabinIntLen = Math.max(1.1, cabinIntFrontZ - cabinIntBackZ);
+  const cabinIntFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(cabinW * 0.88, 0.06, cabinIntLen),
+    interiorDarkMat
+  );
+  cabinIntFloor.position.set(0, cabinFloorY, (cabinIntFrontZ + cabinIntBackZ) * 0.5);
+  chassisGroup.add(cabinIntFloor);
 
   // Sculpted Hood Power-Dome & Front Fender Shoulder Bulges
   const hoodLen = Math.max(0.7, s.hoodEndZ - s.hoodStartZ);
@@ -2928,32 +3290,43 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
     chassisGroup.add(pipe);
   }
 
-  // Front & Rear flush reflective windshields fitted cleanly to the tapered cabin width!
+  // Front & Rear flush semi-transparent tinted windshields fitted cleanly to the tapered cabin width!
   const wsHeight = type === 'muscle' ? 0.66 : 0.72;
   const ws = new THREE.Mesh(new THREE.PlaneGeometry(cabinW * 0.9, wsHeight), glassMat);
-  ws.position.set(0, s.windshieldY, s.windshieldZ + 0.03);
+  ws.position.set(0, s.windshieldY, s.windshieldZ + 0.02);
   ws.rotation.x = s.windshieldAngle;
+  ws.renderOrder = 5;
   chassisGroup.add(ws);
 
   const rearWs = new THREE.Mesh(new THREE.PlaneGeometry(cabinW * 0.86, 0.6), glassMat);
-  rearWs.position.set(0, s.rearGlassY, s.rearGlassZ - 0.03);
+  rearWs.position.set(0, s.rearGlassY, s.rearGlassZ - 0.02);
   rearWs.rotation.y = Math.PI;
   rearWs.rotation.x = -s.rearGlassAngle;
+  rearWs.renderOrder = 5;
   chassisGroup.add(rearWs);
 
   // Side cabin windows + sleek pillars + sculpted wing mirrors on stalks + flush door handles
-  const sideWinH = type === 'muscle' ? 0.36 : 0.46;
+  const sideWinH = type === 'muscle' ? 0.38 : type === 'emergency' ? 0.54 : 0.48;
+  const sideWinY =
+    type === 'emergency'
+      ? cabRoofY - sideWinH * 0.62
+      : s.roofY - sideWinH * 0.66;
+  const effectiveSideWinL = type === 'emergency' ? 0.94 : s.sideWinL;
+  const effectiveSideWinZ = type === 'emergency' ? 1.38 : s.sideWinZ;
   [-1, 1].forEach((side) => {
-    const wx = side * (cabinW * 0.5 + 0.012);
-    const sw = new THREE.Mesh(new THREE.PlaneGeometry(s.sideWinL, sideWinH), glassMat);
-    sw.position.set(wx, s.roofY - sideWinH * 0.68, s.sideWinZ);
+    const wx = side * (cabinW * 0.5 + 0.008);
+    const sw = new THREE.Mesh(new THREE.PlaneGeometry(effectiveSideWinL, sideWinH), glassMat);
+    sw.position.set(wx, sideWinY, effectiveSideWinZ);
     sw.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    sw.renderOrder = 5;
     chassisGroup.add(sw);
 
-    // Glossy black B-pillar divider
-    const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.035, sideWinH + 0.04, 0.14), matteBlackMat);
-    bPillar.position.set(wx, s.roofY - sideWinH * 0.68, s.sideWinZ + 0.06);
-    chassisGroup.add(bPillar);
+    // Glossy black B-pillar divider (skip in single-row ambulance front cab window)
+    if (type !== 'emergency') {
+      const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.045, sideWinH + 0.06, 0.13), matteBlackMat);
+      bPillar.position.set(wx, sideWinY, s.sideWinZ + 0.06);
+      chassisGroup.add(bPillar);
+    }
 
     // Sculpted front & rear door handles on lower body shoulder
     const handleZs = isTruck ? [0.22, -0.44] : [0.3, -0.56];
@@ -3080,15 +3453,170 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
     wheels.push(wheel);
   }
 
+  // --- CALIBRATED PER-VEHICLE-TYPE SEAT SPECS (6 SEATS: INDEX 0 = DRIVER, 1..5 = PASSENGERS) ---
+  const bedFloorY = type === 'raptor' ? 1.44 : 1.26;
+  const turretZ = type === 'raptor' ? -1.48 : -1.38;
+
+  const makeSeat = (
+    x: number,
+    hipY: number,
+    z: number,
+    ceilingY: number,
+    floorY: number,
+    recline: number,
+    seatScale: number,
+    role: VehicleSeatSpec['role'],
+    yaw = 0
+  ): VehicleSeatSpec => ({
+    hipPos: new THREE.Vector3(x, hipY, z),
+    yaw,
+    ceilingY,
+    floorY,
+    recline,
+    seatScale,
+    role,
+  });
+
+  const seatSpecs: VehicleSeatSpec[] = (() => {
+    switch (type) {
+      case 'muscle':
+        return [
+          makeSeat(0.38, 0.64, 0.14, 1.38, cabinFloorY, -0.22, 0.68, 'driver'),
+          makeSeat(-0.38, 0.64, 0.14, 1.38, cabinFloorY, -0.22, 0.68, 'passenger'),
+          makeSeat(0.34, 0.62, -0.44, 1.35, cabinFloorY, -0.2, 0.66, 'passenger'),
+          makeSeat(0.0, 0.62, -0.48, 1.35, cabinFloorY, -0.2, 0.66, 'passenger'),
+          makeSeat(-0.34, 0.62, -0.44, 1.35, cabinFloorY, -0.2, 0.66, 'passenger'),
+          makeSeat(0.0, 0.61, -0.62, 1.32, cabinFloorY, -0.2, 0.64, 'passenger'),
+        ];
+      case 'sedan':
+        return [
+          makeSeat(0.38, 0.69, 0.18, 1.46, cabinFloorY, -0.18, 0.71, 'driver'),
+          makeSeat(-0.38, 0.69, 0.18, 1.46, cabinFloorY, -0.18, 0.71, 'passenger'),
+          makeSeat(0.35, 0.68, -0.48, 1.44, cabinFloorY, -0.16, 0.7, 'passenger'),
+          makeSeat(0.0, 0.68, -0.52, 1.44, cabinFloorY, -0.16, 0.7, 'passenger'),
+          makeSeat(-0.35, 0.68, -0.48, 1.44, cabinFloorY, -0.16, 0.7, 'passenger'),
+          makeSeat(0.0, 0.67, -0.74, 1.42, cabinFloorY, -0.16, 0.68, 'passenger'),
+        ];
+      case 'police':
+        return [
+          makeSeat(0.38, 0.72, 0.22, 1.5, cabinFloorY, -0.16, 0.72, 'driver'),
+          makeSeat(-0.38, 0.72, 0.22, 1.5, cabinFloorY, -0.16, 0.72, 'passenger'),
+          makeSeat(0.35, 0.71, -0.46, 1.48, cabinFloorY, -0.15, 0.71, 'passenger'),
+          makeSeat(0.0, 0.71, -0.5, 1.48, cabinFloorY, -0.15, 0.71, 'passenger'),
+          makeSeat(-0.35, 0.71, -0.46, 1.48, cabinFloorY, -0.15, 0.71, 'passenger'),
+          makeSeat(0.0, 0.7, -0.72, 1.46, cabinFloorY, -0.15, 0.69, 'passenger'),
+        ];
+      case 'pickup':
+        return [
+          makeSeat(0.42, 0.88, 0.12, 1.82, cabinFloorY, -0.12, 0.82, 'driver'),
+          makeSeat(-0.42, 0.88, 0.12, 1.82, cabinFloorY, -0.12, 0.82, 'passenger'),
+          makeSeat(0.0, bedFloorY, turretZ - 0.56, 4.0, bedFloorY, 0.0, 0.9, 'bed_gunner'),
+          makeSeat(0.56, bedFloorY + 0.28, -1.72, 4.0, bedFloorY, -0.1, 0.84, 'bed_passenger', -Math.PI * 0.45),
+          makeSeat(-0.56, bedFloorY + 0.28, -1.72, 4.0, bedFloorY, -0.1, 0.84, 'bed_passenger', Math.PI * 0.45),
+          makeSeat(0.0, bedFloorY + 0.28, -2.24, 4.0, bedFloorY, -0.1, 0.84, 'bed_passenger', 0),
+        ];
+      case 'raptor':
+        return [
+          makeSeat(0.46, 1.04, 0.16, 2.04, cabinFloorY, -0.12, 0.87, 'driver'),
+          makeSeat(-0.46, 1.04, 0.16, 2.04, cabinFloorY, -0.12, 0.87, 'passenger'),
+          makeSeat(0.0, bedFloorY, turretZ - 0.56, 4.0, bedFloorY, 0.0, 0.92, 'bed_gunner'),
+          makeSeat(0.6, bedFloorY + 0.28, -1.8, 4.0, bedFloorY, -0.1, 0.86, 'bed_passenger', -Math.PI * 0.45),
+          makeSeat(-0.6, bedFloorY + 0.28, -1.8, 4.0, bedFloorY, -0.1, 0.86, 'bed_passenger', Math.PI * 0.45),
+          makeSeat(0.0, bedFloorY + 0.28, -2.32, 4.0, bedFloorY, -0.1, 0.86, 'bed_passenger', 0),
+        ];
+      case 'suv':
+        return [
+          makeSeat(0.44, 0.96, 0.34, 1.94, cabinFloorY, -0.12, 0.85, 'driver'),
+          makeSeat(-0.44, 0.96, 0.34, 1.94, cabinFloorY, -0.12, 0.85, 'passenger'),
+          makeSeat(0.42, 0.96, -0.46, 1.94, cabinFloorY, -0.12, 0.85, 'passenger'),
+          makeSeat(0.0, 0.96, -0.5, 1.94, cabinFloorY, -0.12, 0.85, 'passenger'),
+          makeSeat(-0.42, 0.96, -0.46, 1.94, cabinFloorY, -0.12, 0.85, 'passenger'),
+          makeSeat(0.0, 0.96, -1.24, 1.92, cabinFloorY, -0.12, 0.84, 'passenger'),
+        ];
+      case 'offroad':
+        return [
+          makeSeat(0.45, 0.97, 0.22, 1.94, cabinFloorY, -0.11, 0.85, 'driver'),
+          makeSeat(-0.45, 0.97, 0.22, 1.94, cabinFloorY, -0.11, 0.85, 'passenger'),
+          makeSeat(0.42, 0.97, -0.52, 1.94, cabinFloorY, -0.11, 0.85, 'passenger'),
+          makeSeat(0.0, 0.97, -0.56, 1.94, cabinFloorY, -0.11, 0.85, 'passenger'),
+          makeSeat(-0.42, 0.97, -0.52, 1.94, cabinFloorY, -0.11, 0.85, 'passenger'),
+          makeSeat(0.0, 0.97, -1.26, 1.92, cabinFloorY, -0.11, 0.84, 'passenger'),
+        ];
+      case 'van':
+        return [
+          makeSeat(0.46, 1.0, 0.8, 2.04, cabinFloorY, -0.1, 0.88, 'driver'),
+          makeSeat(-0.46, 1.0, 0.8, 2.04, cabinFloorY, -0.1, 0.88, 'passenger'),
+          makeSeat(0.44, 1.0, -0.06, 2.04, cabinFloorY, -0.1, 0.88, 'passenger'),
+          makeSeat(0.0, 1.0, -0.1, 2.04, cabinFloorY, -0.1, 0.88, 'passenger'),
+          makeSeat(-0.44, 1.0, -0.06, 2.04, cabinFloorY, -0.1, 0.88, 'passenger'),
+          makeSeat(0.0, 1.0, -0.92, 2.04, cabinFloorY, -0.1, 0.88, 'passenger'),
+        ];
+      case 'emergency':
+        return [
+          makeSeat(0.48, 0.94, 1.18, 1.92, cabinFloorY, -0.1, 0.84, 'driver'),
+          makeSeat(-0.48, 0.94, 1.18, 1.92, cabinFloorY, -0.1, 0.84, 'passenger'),
+          makeSeat(0.52, 1.06, -0.35, 2.26, 0.62, -0.08, 0.9, 'passenger', -Math.PI * 0.35),
+          makeSeat(-0.52, 1.06, -0.35, 2.26, 0.62, -0.08, 0.9, 'passenger', Math.PI * 0.35),
+          makeSeat(0.52, 1.06, -1.25, 2.26, 0.62, -0.08, 0.9, 'passenger', -Math.PI * 0.35),
+          makeSeat(-0.52, 1.06, -1.25, 2.26, 0.62, -0.08, 0.9, 'passenger', Math.PI * 0.35),
+        ];
+    }
+  })();
+
+  // --- 3D INTERIOR AUTOMOTIVE SEATS (VISIBLE THROUGH CLEAR-TINTED GLASS) ---
+  const interiorSeatsGroup = new THREE.Group();
+  const seatBolsterMat = makeMat('#272d38', 0.72, 0.14);
+  for (let i = 0; i < seatSpecs.length; i++) {
+    const sp = seatSpecs[i];
+    if (sp.role === 'bed_gunner') continue;
+    // Skip duplicate center-bench seat geometry in tight 3-across rear rows
+    if (sp.role === 'passenger' && i === 5 && (type === 'muscle' || type === 'sedan' || type === 'police')) {
+      continue;
+    }
+    const seatGroup = new THREE.Group();
+    seatGroup.position.copy(sp.hipPos);
+    seatGroup.rotation.y = sp.yaw;
+
+    if (sp.role === 'bed_passenger') {
+      const benchPad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.38), seatLeatherMat);
+      benchPad.position.set(0, -0.08, 0.04);
+      const benchBase = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.18, 0.34), matteBlackMat);
+      benchBase.position.set(0, -0.19, 0.04);
+      seatGroup.add(benchPad, benchBase);
+    } else {
+      const sw = i < 2 ? 0.44 : 0.38;
+      const backH = Math.min(0.54, (sp.ceilingY - sp.hipPos.y) * 0.56);
+      const cushion = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.1, 0.42), seatLeatherMat);
+      cushion.position.set(0, -0.07, 0.1);
+      const backrest = new THREE.Mesh(new THREE.BoxGeometry(sw, backH, 0.09), seatBolsterMat);
+      backrest.position.set(0, backH * 0.46, -0.13);
+      backrest.rotation.x = sp.recline;
+      seatGroup.add(cushion, backrest);
+
+      // Headrest on front bucket seats positioned cleanly below headliner
+      if (i < 2) {
+        const hrY = Math.min(backH + 0.09, sp.ceilingY - sp.hipPos.y - 0.14);
+        if (hrY > backH - 0.02) {
+          const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.14, 0.08), seatLeatherMat);
+          headrest.position.set(0, hrY, -0.16);
+          seatGroup.add(headrest);
+        }
+      }
+    }
+    interiorSeatsGroup.add(seatGroup);
+  }
+  chassisGroup.add(interiorSeatsGroup);
+
   // --- 3D INTERIOR COCKPIT DASHBOARD & ROTATING STEERING WHEEL ---
   const dashboardGroup = new THREE.Group();
   const dashMat = makeMat('#161a20', 0.72, 0.18);
   const clusterGlowMat = makeMat('#22d3ee', 0.2, 0.1, '#0ea5e9', 1.35);
   const wheelRimMat = makeMat('#111418', 0.55, 0.25);
 
-  const dashY = s.windshieldY - 0.18;
-  const dashZ = s.windshieldZ + 0.06;
-  const driverX = 0.4;
+  const driverSpec = seatSpecs[0];
+  const driverX = driverSpec.hipPos.x;
+  const dashY = s.windshieldY - 0.22;
+  const dashZ = s.windshieldZ + 0.02;
 
   const dashBody = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.9, 0.24, 0.54), dashMat);
   dashBody.position.set(0, dashY - 0.08, dashZ);
@@ -3113,57 +3641,53 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
   navScreen.position.set(0, dashY + 0.03, dashZ - 0.275);
   dashboardGroup.add(navScreen);
 
-  [-cabinW * 0.44, cabinW * 0.44].forEach((px) => {
-    const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.042, 0.72, 8), dashMat);
-    pillar.position.set(px, dashY + 0.34, dashZ - 0.12);
-    pillar.rotation.x = s.windshieldAngle * 0.85;
-    dashboardGroup.add(pillar);
-  });
-
   const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.065, 0.03), dashMat);
-  mirror.position.set(0, s.roofY - 0.12, dashZ - 0.18);
+  mirror.position.set(0, cabRoofY - 0.12, dashZ - 0.16);
   dashboardGroup.add(mirror);
 
-  const steeringWheel = new THREE.Group();
-  steeringWheel.position.set(driverX, dashY + 0.08, dashZ - 0.35);
-  steeringWheel.rotation.x = 0.32;
+  const wheelPosY = driverSpec.hipPos.y + 0.43 * driverSpec.seatScale;
+  const wheelPosZ = driverSpec.hipPos.z + 0.44 * driverSpec.seatScale;
 
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.02, 8, 24), wheelRimMat);
+  const steeringWheel = new THREE.Group();
+  steeringWheel.position.set(driverX, wheelPosY, wheelPosZ);
+  steeringWheel.rotation.x = 0.34;
+
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.02, 8, 24), wheelRimMat);
   steeringWheel.add(rim);
   const topStripe = new THREE.Mesh(
-    new THREE.BoxGeometry(0.022, 0.044, 0.044),
+    new THREE.BoxGeometry(0.022, 0.042, 0.042),
     makeMat('#dc2626', 0.4, 0.1)
   );
-  topStripe.position.set(0, 0.17, 0);
+  topStripe.position.set(0, 0.16, 0);
   steeringWheel.add(topStripe);
 
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.045, 12), dashMat);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.056, 0.042, 12), dashMat);
   hub.rotation.x = Math.PI / 2;
   steeringWheel.add(hub);
 
-  const spokeH = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.026, 0.02), darkChrome);
-  const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.16, 0.02), darkChrome);
-  spokeV.position.set(0, -0.08, 0);
+  const spokeH = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.026, 0.02), darkChrome);
+  const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.15, 0.02), darkChrome);
+  spokeV.position.set(0, -0.075, 0);
   steeringWheel.add(spokeH, spokeV);
 
-  const column = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.3, 10), dashMat);
+  const columnLen = Math.max(0.16, dashZ - wheelPosZ + 0.04);
+  const column = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.034, columnLen, 10), dashMat);
   column.rotation.x = Math.PI / 2;
-  column.position.set(driverX, dashY + 0.04, dashZ - 0.22);
+  column.position.set(driverX, wheelPosY - 0.02, wheelPosZ + columnLen * 0.5);
   dashboardGroup.add(column);
   dashboardGroup.add(steeringWheel);
 
-  dashboardGroup.visible = false;
+  // Keep cockpit dashboard & wheel visible in exterior view so seated drivers visibly grip the wheel
+  dashboardGroup.visible = true;
   chassisGroup.add(dashboardGroup);
 
-  const interiorCamAnchor = new THREE.Vector3(driverX, dashY + 0.34, dashZ - 0.6);
-
-  // Seat coordinates keep characters strictly INSIDE closed cabins (never poking out the roof!)
-  const closedSeatY = s.roofY - 1.05;
-  const driverSeat = new THREE.Vector3(
-    driverX,
-    closedSeatY,
-    isTruck ? 0.06 : dashZ - 0.58
+  const interiorCamAnchor = new THREE.Vector3(
+    driverSpec.hipPos.x,
+    driverSpec.hipPos.y + 0.81 * driverSpec.seatScale,
+    driverSpec.hipPos.z + 0.08
   );
+
+  const driverSeat = driverSpec.hipPos.clone();
 
   // --- MOUNTED .50-CAL HEAVY MACHINE GUN ON OPEN TRUCKS (RAPTOR & PICKUP) ---
   let turretGroup: THREE.Group | undefined;
@@ -3173,8 +3697,6 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
   let gunnerAnchor: THREE.Vector3 | undefined;
 
   if (isTruck) {
-    const bedFloorY = type === 'raptor' ? 1.44 : 1.26;
-    const turretZ = type === 'raptor' ? -1.48 : -1.38;
     const gunSteel = makeMat('#1f242b', 0.42, 0.82);
     const gunDark = makeMat('#111418', 0.56, 0.65);
     const oliveAmmo = makeMat('#3f4e2a', 0.72, 0.25);
@@ -3286,25 +3808,11 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
     chassisGroup.add(turretGroup);
 
     // Gunner stands in the open bed gripping the mounted MG spade handles
-    gunnerAnchor = new THREE.Vector3(0, bedFloorY - 0.12, turretZ - 0.56);
+    gunnerAnchor = seatSpecs[2].hipPos.clone();
   }
 
   // 6-seat capacity across every vehicle (1 driver + 5 passenger seats)
-  const passengerSeats: THREE.Vector3[] = isTruck
-    ? [
-        new THREE.Vector3(-0.42, closedSeatY, 0.06), // Front cab passenger (fully inside cab)
-        gunnerAnchor!.clone(), // Open truck-bed MG Gunner!
-        new THREE.Vector3(0.56, (type === 'raptor' ? 1.44 : 1.26) - 0.62, -1.78),
-        new THREE.Vector3(-0.56, (type === 'raptor' ? 1.44 : 1.26) - 0.62, -1.78),
-        new THREE.Vector3(0.0, (type === 'raptor' ? 1.44 : 1.26) - 0.62, -2.26),
-      ]
-    : [
-        new THREE.Vector3(-0.4, closedSeatY, dashZ - 0.58),
-        new THREE.Vector3(0.4, closedSeatY, dashZ - 1.24),
-        new THREE.Vector3(0.0, closedSeatY, dashZ - 1.28),
-        new THREE.Vector3(-0.4, closedSeatY, dashZ - 1.24),
-        new THREE.Vector3(0.0, closedSeatY, dashZ - 1.72),
-      ];
+  const passengerSeats: THREE.Vector3[] = seatSpecs.slice(1).map((sp) => sp.hipPos.clone());
 
   // --- REAL-LIFE VEHICLE-SPECIFIC EXTERIOR STYLING ---
   let sirenBar: THREE.Mesh | undefined;
@@ -3495,6 +4003,7 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
     interiorCamAnchor,
     driverSeat,
     passengerSeats,
+    seatSpecs,
     headlights,
     headlightGlows,
     sirenBar,

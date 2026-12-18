@@ -39,6 +39,7 @@ import {
   RemotePlayerState,
   SavedGameState,
   ScreenMode,
+  VehicleControlInput,
   WeaponCosmeticId,
 } from './game/types';
 import {
@@ -1207,6 +1208,10 @@ export default function App() {
     gameState.inventory.find((i) => i.itemId === 'hospital_antidote' && i.quantity > 0)
   );
 
+  const handleVehicleInput = useCallback((partial: Partial<VehicleControlInput>) => {
+    engineRef.current?.setVehicleControlInput(partial);
+  }, []);
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0B0E11]">
       {/* Isolated Stable WebGL 3D Viewport */}
@@ -1487,7 +1492,7 @@ export default function App() {
           onChangeDrivingMode={(mode) =>
             setSettings((s) => ({ ...s, drivingControlMode: mode }))
           }
-          onVehicleInput={(partial) => engineRef.current?.setVehicleControlInput(partial)}
+          onVehicleInput={handleVehicleInput}
           onToggleVehicleCamera={() => {
             const next = engineRef.current?.toggleVehicleCamera();
             if (next) setSettings((s) => ({ ...s, vehicleCameraMode: next }));
