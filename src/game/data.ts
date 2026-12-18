@@ -802,18 +802,18 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
 };
 
 export const DEFAULT_MOBILE_LAYOUT: MobileControlLayout = {
-  joystick: { x: 11, y: 78, scale: 1.02 },
-  sprint: { x: 8, y: 56, scale: 0.94 },
-  crouch: { x: 82, y: 88, scale: 0.94 },
-  inventory: { x: 22, y: 82, scale: 0.84 },
-  fire: { x: 85, y: 72, scale: 1.08 },
-  aim: { x: 93, y: 57, scale: 0.95 },
-  reload: { x: 94, y: 72, scale: 0.9 },
-  jump: { x: 93, y: 87, scale: 0.94 },
-  interact: { x: 73, y: 74, scale: 0.92 },
-  switchWeapon: { x: 74, y: 58, scale: 0.88 },
-  weaponWheel: { x: 84, y: 54, scale: 0.88 },
-  grenade: { x: 74, y: 88, scale: 0.9 },
+  joystick: { x: 10, y: 80, scale: 0.96 },
+  sprint: { x: 7, y: 58, scale: 0.9 },
+  crouch: { x: 84, y: 90, scale: 0.9 },
+  inventory: { x: 20, y: 84, scale: 0.84 },
+  fire: { x: 87, y: 74, scale: 1.02 },
+  aim: { x: 94, y: 58, scale: 0.9 },
+  reload: { x: 95, y: 74, scale: 0.88 },
+  jump: { x: 94, y: 90, scale: 0.9 },
+  interact: { x: 76, y: 74, scale: 0.92 },
+  switchWeapon: { x: 76, y: 58, scale: 0.85 },
+  weaponWheel: { x: 85, y: 56, scale: 0.86 },
+  grenade: { x: 76, y: 90, scale: 0.88 },
 };
 
 export const WEAPON_COSMETICS: WeaponCosmeticDef[] = [

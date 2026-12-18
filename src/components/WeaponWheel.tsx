@@ -37,7 +37,7 @@ export const WeaponWheel: React.FC<WeaponWheelProps> = ({
       onClick={onClose}
     >
       <div
-        className="relative w-[380px] h-[380px] sm:w-[440px] sm:h-[440px] flex items-center justify-center"
+        className="relative w-[380px] h-[380px] sm:w-[440px] sm:h-[440px] scale-[0.76] sm:scale-95 md:scale-100 flex items-center justify-center"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Radial SVG ring sectors */}

@@ -9,10 +9,12 @@ import {
   UserCheck,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
 import { gameAudio } from '../game/audio';
 import { UI_TRANSLATIONS } from '../game/data';
 import { LanguageCode } from '../game/types';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface MainMenuProps {
@@ -43,6 +45,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
   onExit,
 }) => {
   const t = UI_TRANSLATIONS[language] || UI_TRANSLATIONS.en;
+  const isOnline = useOnlineStatus();
   const [audioRunning, setAudioRunning] = useState<boolean>(() => gameAudio.isAudioRunning());
 
   useEffect(() => {
@@ -79,7 +82,7 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             <div className="flex items-center gap-1.5 sm:gap-2 mb-0.5">
               <span className="h-[2px] w-5 sm:w-7 bg-red-600" />
               <span className="text-[9px] sm:text-[11px] font-bold tracking-[0.22em] uppercase text-amber-400">
-                Outpost Haven — Night Watch
+                Outpost Haven — Daylight Watch
               </span>
             </div>
             <h1 className="font-display text-2xl sm:text-4xl lg:text-5xl font-bold tracking-wider text-white leading-none uppercase drop-shadow-[0_4px_18px_rgba(0,0,0,0.85)]">
@@ -163,16 +166,30 @@ export const MainMenu: React.FC<MainMenuProps> = ({
             </span>
           </button>
 
-          {/* Row 2, Col 2: MULTIPLAYER */}
+          {/* Row 2, Col 2: MULTIPLAYER (Online Only) */}
           <button
             onClick={onMultiplayer}
-            className="w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border border-white/15 rounded-md transition-colors cursor-pointer"
+            className={`w-full flex items-center justify-between px-3 sm:px-4 py-2 sm:py-2.5 border rounded-md transition-colors cursor-pointer ${
+              isOnline
+                ? 'bg-[#10161f]/95 hover:bg-[#192331] text-slate-100 border-white/15'
+                : 'bg-[#0e1218]/85 hover:bg-[#151c24] text-slate-400 border-white/10'
+            }`}
           >
             <span className="flex items-center gap-2 sm:gap-2.5 text-xs sm:text-sm font-bold tracking-wider uppercase truncate">
-              <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+              {isOnline ? (
+                <Users className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+              )}
               MULTIPLAYER
             </span>
-            <span className="text-[9px] sm:text-[10px] text-emerald-400 font-medium shrink-0">Co-op & Voice</span>
+            <span
+              className={`text-[9px] sm:text-[10px] font-medium shrink-0 ${
+                isOnline ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {isOnline ? 'Co-op & Voice' : 'Online Only'}
+            </span>
           </button>
 
           {/* Row 3, Col 1: CHARACTER SELECTION */}
@@ -218,9 +235,9 @@ export const MainMenu: React.FC<MainMenuProps> = ({
 
       {/* Bottom Minimal Atmospheric Footer */}
       <div className="relative z-10 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 shrink-0">
-        <span>3D Open-World Survival · PC, Android & iOS</span>
-        <span className="hidden sm:inline text-slate-500">
-          Outpost Haven Perimeter Live
+        <span>3D Open-World Survival · Playable Offline (Multiplayer Online)</span>
+        <span className="hidden sm:inline text-slate-300">
+          {isOnline ? 'Online · Co-op Ready' : 'Offline Mode · Solo & Story Ready'}
         </span>
       </div>
     </div>

@@ -56,6 +56,11 @@ export class MultiplayerClient {
   }
 
   public connect(): Promise<void> {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return Promise.reject(
+        new Error('Internet connection required for Online Multiplayer. Solo & Story Mode work offline.')
+      );
+    }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       return Promise.resolve();
     }
@@ -66,7 +71,8 @@ export class MultiplayerClient {
       this.ws = ws;
 
       ws.onopen = () => resolve();
-      ws.onerror = () => reject(new Error('Could not connect to multiplayer server.'));
+      ws.onerror = () =>
+        reject(new Error('Could not connect to multiplayer server. Check your internet connection.'));
       ws.onclose = () => {
         this.roomCode = null;
         this.cleanupVoice();

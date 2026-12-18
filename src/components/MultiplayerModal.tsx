@@ -13,10 +13,12 @@ import {
   Users,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { CHARACTERS } from '../game/data';
 import { ChatMessage, PublicRoomSummary, RemotePlayerState } from '../game/types';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 interface MultiplayerModalProps {
   playerId: string | null;
@@ -69,6 +71,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   onEnterWorld,
   onClose,
 }) => {
+  const isOnline = useOnlineStatus();
   const [username, setUsername] = useState('Survivor_' + Math.floor(100 + Math.random() * 899));
   const [newRoomName, setNewRoomName] = useState('Outpost Haven Squad');
   const [newIsPublic, setNewIsPublic] = useState(true);
@@ -80,6 +83,10 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   const [reportedMap, setReportedMap] = useState<Record<string, boolean>>({});
 
   const fetchRooms = async () => {
+    if (!isOnline) {
+      setPublicRooms([]);
+      return;
+    }
     try {
       const res = await fetch('/api/rooms');
       if (res.ok) {
@@ -87,13 +94,13 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
         setPublicRooms(data.rooms || []);
       }
     } catch {
-      // ignore
+      // ignore offline or unreachable server errors
     }
   };
 
   useEffect(() => {
     fetchRooms();
-  }, [roomCode]);
+  }, [roomCode, isOnline]);
 
   const copyRoomCode = () => {
     if (!roomCode) return;
@@ -127,7 +134,27 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
         </div>
 
         <div className="p-6 overflow-y-auto flex-1">
-          {!roomCode ? (
+          {!isOnline ? (
+            <div className="flex flex-col items-center justify-center text-center py-10 px-4 max-w-md mx-auto space-y-4">
+              <div className="w-14 h-14 rounded-full bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                <WifiOff className="w-7 h-7" />
+              </div>
+              <div>
+                <h3 className="font-display text-2xl font-bold text-white uppercase">
+                  You Are Currently Offline
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed">
+                  Online Co-Op Multiplayer requires an active internet connection. All single-player modes—Story Mode, Free Survival, Vehicles, Shelter Building, and Character Customization—work 100% offline.
+                </p>
+              </div>
+              <button
+                onClick={onEnterWorld}
+                className="px-6 py-2.5 bg-amber-600 hover:bg-amber-500 text-[#0B0E11] font-bold text-xs uppercase tracking-wider rounded-md cursor-pointer"
+              >
+                Play Offline Solo Mode
+              </button>
+            </div>
+          ) : !roomCode ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Left: Create or Join */}
               <div className="space-y-5">

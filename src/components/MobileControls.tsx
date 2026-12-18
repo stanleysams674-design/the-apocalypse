@@ -1,9 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
-  Backpack,
   Check,
   Hand,
-  Repeat,
   RotateCcw,
   Sliders,
   Target,
@@ -19,6 +17,7 @@ interface MobileControlsProps {
   hud: EngineHudSnapshot;
   layout: MobileControlLayout;
   customizing: boolean;
+  isMeleeWeapon?: boolean;
   onUpdateLayout: (next: MobileControlLayout) => void;
   onFinishCustomize: () => void;
   onTouchMove: (x: number, y: number, sprinting: boolean) => void;
@@ -46,27 +45,26 @@ const CONTROL_LABELS: Record<MobileControlId, string> = {
   sprint: 'Sprint',
   interact: 'Interact',
   switchWeapon: 'Switch Weapon',
-  weaponWheel: 'Weapon Wheel',
-  grenade: 'Throw Grenade',
+  weaponWheel: 'Weapons',
+  grenade: 'Grenade',
   inventory: 'Inventory',
 };
 
-/** Custom crisp AAA white silhouette icons matching the translucent circular touch aesthetic */
 const SprintRunnerIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="currentColor" className="w-7 h-7" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="currentColor" className="w-6 h-6" aria-hidden="true">
     <circle cx="22" cy="8" r="3.1" />
     <path d="M19.5 12.2l-5.2 2.4-3.3 4.2 2.1 1.6 2.5-3.1 2.2-.9-1.6 5.2-6.2 2.7 1.2 2.7 7.6-3.1 1.2-3.4 3.4 2.5-1.1 5.8 2.9.6 1.6-7.6-4.4-3.6 1.1-3.3 2.5 1.8 3.6-1.4-1-2.5-2.3.8-3.8-2.9c-.6-.4-1.4-.5-2-.2z" />
   </svg>
 );
 
 const BulletFireIcon: React.FC = () => (
-  <svg viewBox="0 0 44 44" fill="currentColor" className="w-10 h-10 -rotate-45" aria-hidden="true">
+  <svg viewBox="0 0 44 44" fill="currentColor" className="w-9 h-9 -rotate-45" aria-hidden="true">
     <path d="M22 4c3.5 0 6.2 5.4 6.2 11.5v16.5H15.8V15.5C15.8 9.4 18.5 4 22 4zm-6.8 30.5h13.6v3.2c0 1.2-.9 2.1-2.1 2.1h-9.4c-1.2 0-2.1-.9-2.1-2.1v-3.2z" />
   </svg>
 );
 
 const CrosshairAimIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="2.3" className="w-7 h-7" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="2.3" className="w-6 h-6" aria-hidden="true">
     <circle cx="18" cy="18" r="9.5" />
     <line x1="18" y1="4" x2="18" y2="11" strokeLinecap="round" />
     <line x1="18" y1="25" x2="18" y2="32" strokeLinecap="round" />
@@ -77,7 +75,7 @@ const CrosshairAimIcon: React.FC = () => (
 );
 
 const ReloadArrowsIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="2.4" className="w-6 h-6" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" strokeWidth="2.4" className="w-5 h-5" aria-hidden="true">
     <path d="M27.5 14.5A10 10 0 0 0 10 12.2" strokeLinecap="round" />
     <polyline points="24,14.5 28.5,15.2 28.2,10.5" strokeLinecap="round" strokeLinejoin="round" />
     <path d="M8.5 21.5A10 10 0 0 0 26 23.8" strokeLinecap="round" />
@@ -86,21 +84,21 @@ const ReloadArrowsIcon: React.FC = () => (
 );
 
 const CrouchShooterIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="currentColor" className="w-7 h-7" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="currentColor" className="w-6 h-6" aria-hidden="true">
     <circle cx="19" cy="9.5" r="2.9" />
     <path d="M7 15.2h10.5l2.8 1.5v5.5l4.2 2.4v5.4h-3v-3.7l-4.7-2.2-2.6 5.9h-3.1l2.8-6.9-1.1-3.9H7v-4z" />
   </svg>
 );
 
 const VaultJumpIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="currentColor" className="w-7 h-7" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="currentColor" className="w-6 h-6" aria-hidden="true">
     <circle cx="17.5" cy="8.5" r="2.9" />
     <path d="M13 13l5.8-1 4.8 3.2-1.5 2.2-3.2-1.9-1.2 4.3 4.8 3.8-1.9 2.3-4.3-3.4-2.4 6.2-2.8-1.1 2.8-7.4-.9-4.1-3.1 2.2-1.6-2.1L13 13z" />
   </svg>
 );
 
 const GrenadePinIcon: React.FC = () => (
-  <svg viewBox="0 0 36 36" fill="currentColor" className="w-6 h-6" aria-hidden="true">
+  <svg viewBox="0 0 36 36" fill="currentColor" className="w-5 h-5" aria-hidden="true">
     <rect x="15" y="5" width="6" height="3.5" rx="1" />
     <path d="M21 6.5h4.5l1.5 4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
     <circle cx="12.5" cy="8" r="2.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
@@ -112,6 +110,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   hud,
   layout,
   customizing,
+  isMeleeWeapon = false,
   onUpdateLayout,
   onFinishCustomize,
   onTouchMove,
@@ -122,11 +121,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onJump,
   onToggleCrouch,
   onInteract,
-  onSwitchWeapon,
   onOpenWeaponWheel,
   onThrowGrenade,
   grenadeCount = 0,
-  onOpenInventory,
 }) => {
   const [selectedControl, setSelectedControl] = useState<MobileControlId>('fire');
   const [sprinting, setSprinting] = useState(false);
@@ -206,10 +203,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   return (
     <>
-      {/* Right-side invisible Camera Rotation Touch Pad (disabled during layout editor) */}
+      {/* Wide Open Camera Rotation Touch Pad */}
       {!customizing && (
         <div
-          className="fixed top-16 right-0 bottom-0 left-[42%] z-10 pointer-events-auto touch-none"
+          className="fixed top-12 right-0 bottom-0 left-[32%] z-10 pointer-events-auto touch-none"
           onPointerDown={(e) => {
             if (lookPointerRef.current) return;
             lookPointerRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
@@ -242,8 +239,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             <span>HUD Layout Editor</span>
           </div>
           <span className="text-slate-300">
-            Drag buttons · Selected:{' '}
-            <strong className="text-white">{CONTROL_LABELS[selectedControl]}</strong>
+            Selected: <strong className="text-white">{CONTROL_LABELS[selectedControl]}</strong>
           </span>
           <label className="flex items-center gap-2 text-slate-300">
             <span>Size {Math.round(selectedItem.scale * 100)}%</span>
@@ -280,11 +276,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         </div>
       )}
 
-      {/* 1. Left Virtual Analogue Joystick (Translucent Ring + 4 Directional Chevrons) */}
+      {/* 1. Left Virtual Analogue Joystick */}
       {renderPositioned(
         'joystick',
         <div
-          className="relative w-32 h-32 rounded-full bg-black/38 border-2 border-white/45 flex items-center justify-center"
+          className="relative w-28 h-28 rounded-full bg-black/32 border-2 border-white/40 flex items-center justify-center"
           onPointerDown={(e) => {
             if (customizing) return;
             e.stopPropagation();
@@ -298,7 +294,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
           onPointerMove={(e) => {
             if (customizing || !joyOriginRef.current) return;
             e.stopPropagation();
-            const maxR = 44;
+            const maxR = 40;
             const dx = e.clientX - joyOriginRef.current.x;
             const dy = e.clientY - joyOriginRef.current.y;
             const dist = Math.hypot(dx, dy);
@@ -323,20 +319,18 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             onTouchMove(0, 0, sprinting);
           }}
         >
-          {/* 4 Directional Triangle Arrows */}
-          <span className="absolute top-2 left-1/2 -translate-x-1/2 text-[9px] text-white/45 pointer-events-none">▲</span>
-          <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-[9px] text-white/45 pointer-events-none">▼</span>
-          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[9px] text-white/45 pointer-events-none">◀</span>
-          <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[9px] text-white/45 pointer-events-none">▶</span>
-          {/* Inner Thumb Knob */}
+          <span className="absolute top-1.5 left-1/2 -translate-x-1/2 text-[8px] text-white/40 pointer-events-none">▲</span>
+          <span className="absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[8px] text-white/40 pointer-events-none">▼</span>
+          <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[8px] text-white/40 pointer-events-none">◀</span>
+          <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[8px] text-white/40 pointer-events-none">▶</span>
           <div
             style={{ transform: `translate(${joyVisual.x}px, ${joyVisual.y}px)` }}
-            className="w-12 h-12 rounded-full bg-white/40 border-2 border-white/75 pointer-events-none shadow-md"
+            className="w-11 h-11 rounded-full bg-white/40 border-2 border-white/75 pointer-events-none shadow-md"
           />
         </div>
       )}
 
-      {/* 2. SPRINT Circular Translucent Button */}
+      {/* 2. SPRINT Toggle Button */}
       {renderPositioned(
         'sprint',
         <button
@@ -347,17 +341,17 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             onTouchMove(joyVecRef.current.x, joyVecRef.current.y, next);
           }}
           aria-label="Toggle Sprint"
-          className={`w-14 h-14 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-12 h-12 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
             sprinting
               ? 'bg-emerald-600/75 border-emerald-200 text-white'
-              : 'bg-black/42 border-white/55 text-white hover:border-white'
+              : 'bg-black/36 border-white/50 text-white'
           }`}
         >
           <SprintRunnerIcon />
         </button>
       )}
 
-      {/* 3. FIRE Circular Translucent Button (Press & Hold, Angled Bullet Silhouette) */}
+      {/* 3. FIRE Button */}
       {renderPositioned(
         'fire',
         <button
@@ -386,10 +380,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             }
           }}
           aria-label="Fire Weapon"
-          className={`w-20 h-20 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors shadow-lg ${
+          className={`w-18 h-18 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors shadow-lg ${
             firingPressed
-              ? 'bg-amber-600/80 border-amber-200 text-white scale-95'
-              : 'bg-black/48 border-white/70 text-white'
+              ? 'bg-amber-600/85 border-amber-200 text-white scale-95'
+              : 'bg-black/45 border-white/70 text-white'
           }`}
         >
           <BulletFireIcon />
@@ -397,7 +391,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         'z-20'
       )}
 
-      {/* 4. AIM Circular Translucent Button (Over-the-Shoulder / ADS Toggle) */}
+      {/* 4. AIM Button */}
       {renderPositioned(
         'aim',
         <button
@@ -405,45 +399,46 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (!customizing) onToggleAim();
           }}
           aria-label="Toggle Aim"
-          className={`w-14 h-14 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-12 h-12 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
             hud.isAiming
               ? 'bg-amber-500/85 border-amber-200 text-[#090c10]'
-              : 'bg-black/42 border-white/55 text-white'
+              : 'bg-black/36 border-white/50 text-white'
           }`}
         >
           <CrosshairAimIcon />
         </button>
       )}
 
-      {/* 5. RELOAD Circular Translucent Button (with Live SVG Progress Ring) */}
-      {renderPositioned(
-        'reload',
-        <button
-          onClick={() => {
-            if (!customizing) onReload();
-          }}
-          aria-label="Reload Weapon"
-          className="relative w-13 h-13 rounded-full bg-black/42 active:bg-amber-600/75 border-2 border-white/55 text-white flex items-center justify-center cursor-pointer"
-        >
-          {hud.reloading && (
-            <svg className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none" viewBox="0 0 56 56">
-              <circle
-                cx="28"
-                cy="28"
-                r="25"
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth="3.5"
-                strokeDasharray={157}
-                strokeDashoffset={157 * (1 - hud.reloadProgress)}
-              />
-            </svg>
-          )}
-          <ReloadArrowsIcon />
-        </button>
-      )}
+      {/* 5. RELOAD Button (Only shown for ranged weapons where reload works) */}
+      {(customizing || !isMeleeWeapon) &&
+        renderPositioned(
+          'reload',
+          <button
+            onClick={() => {
+              if (!customizing) onReload();
+            }}
+            aria-label="Reload Weapon"
+            className="relative w-12 h-12 rounded-full bg-black/36 active:bg-amber-600/75 border-2 border-white/50 text-white flex items-center justify-center cursor-pointer"
+          >
+            {hud.reloading && (
+              <svg className="absolute inset-0 w-full h-full -rotate-90 pointer-events-none" viewBox="0 0 56 56">
+                <circle
+                  cx="28"
+                  cy="28"
+                  r="25"
+                  fill="none"
+                  stroke="#f59e0b"
+                  strokeWidth="3.5"
+                  strokeDasharray={157}
+                  strokeDashoffset={157 * (1 - hud.reloadProgress)}
+                />
+              </svg>
+            )}
+            <ReloadArrowsIcon />
+          </button>
+        )}
 
-      {/* 6. JUMP Circular Translucent Button */}
+      {/* 6. JUMP Button */}
       {renderPositioned(
         'jump',
         <button
@@ -451,13 +446,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (!customizing) onJump();
           }}
           aria-label="Jump"
-          className="w-14 h-14 rounded-full bg-black/42 active:bg-white/25 border-2 border-white/55 text-white flex items-center justify-center cursor-pointer"
+          className="w-12 h-12 rounded-full bg-black/36 active:bg-white/25 border-2 border-white/50 text-white flex items-center justify-center cursor-pointer"
         >
           <VaultJumpIcon />
         </button>
       )}
 
-      {/* 7. CROUCH Circular Translucent Button */}
+      {/* 7. CROUCH Button */}
       {renderPositioned(
         'crouch',
         <button
@@ -465,100 +460,64 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             if (!customizing) onToggleCrouch();
           }}
           aria-label="Toggle Crouch"
-          className={`w-14 h-14 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-12 h-12 rounded-full border-2 flex items-center justify-center cursor-pointer transition-colors ${
             hud.isCrouching
               ? 'bg-sky-600/80 border-sky-200 text-white'
-              : 'bg-black/42 border-white/55 text-white'
+              : 'bg-black/36 border-white/50 text-white'
           }`}
         >
           <CrouchShooterIcon />
         </button>
       )}
 
-      {/* 8. INTERACT Button */}
-      {renderPositioned(
-        'interact',
-        <button
-          onClick={() => {
-            if (!customizing) onInteract();
-          }}
-          aria-label="Interact"
-          className={`w-13 h-13 rounded-full border-2 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer ${
-            hud.nearbyPrompt
-              ? 'bg-amber-500/85 border-amber-200 text-[#090c10]'
-              : 'bg-black/38 border-white/40 text-white/90'
-          }`}
-        >
-          <Hand className="w-4 h-4" />
-          <span>USE</span>
-        </button>
-      )}
+      {/* 8. CONTEXTUAL INTERACT Button (Only appears when near something usable) */}
+      {(customizing || Boolean(hud.nearbyPrompt)) &&
+        renderPositioned(
+          'interact',
+          <button
+            onClick={() => {
+              if (!customizing) onInteract();
+            }}
+            aria-label="Interact"
+            className="w-12 h-12 rounded-full border-2 bg-amber-500/90 border-amber-200 text-[#090c10] flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer shadow-lg"
+          >
+            <Hand className="w-4 h-4" />
+            <span>USE</span>
+          </button>
+        )}
 
-      {/* 9. SWITCH WEAPON Button */}
-      {renderPositioned(
-        'switchWeapon',
-        <button
-          onClick={() => {
-            if (!customizing) onSwitchWeapon();
-          }}
-          aria-label="Switch Weapon"
-          className="w-12 h-12 rounded-full bg-black/38 active:bg-amber-600/75 border-2 border-white/40 text-white flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer"
-        >
-          <Repeat className="w-4 h-4 text-amber-300" />
-          <span>SWP</span>
-        </button>
-      )}
-
-      {/* 10. WEAPON SELECTION WHEEL Button */}
+      {/* 9. ON-DEMAND WEAPON WHEEL Button (Single clean button to open weapons when needed) */}
       {renderPositioned(
         'weaponWheel',
         <button
           onClick={() => {
             if (!customizing) onOpenWeaponWheel();
           }}
-          aria-label="Weapon Wheel"
-          className="w-12 h-12 rounded-full bg-black/38 active:bg-amber-600/75 border-2 border-amber-400/55 text-amber-300 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer"
+          aria-label="Open Weapons"
+          className="w-11 h-11 rounded-full bg-black/36 active:bg-amber-600/75 border-2 border-amber-400/55 text-amber-300 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer"
         >
           <Target className="w-4 h-4" />
-          <span>ARM</span>
+          <span>GUNS</span>
         </button>
       )}
 
-      {/* 11. THROW FRAG GRENADE Button */}
-      {renderPositioned(
-        'grenade',
-        <button
-          onClick={() => {
-            if (!customizing && grenadeCount > 0) onThrowGrenade?.();
-          }}
-          aria-label="Throw Frag Grenade"
-          className={`relative w-12 h-12 rounded-full border-2 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer transition-colors ${
-            grenadeCount > 0
-              ? 'bg-black/42 active:bg-orange-600/80 border-orange-400/70 text-orange-200'
-              : 'bg-black/25 border-white/25 text-white/40 opacity-60'
-          }`}
-        >
-          <GrenadePinIcon />
-          <span className="absolute -top-1 -right-1 px-1.5 py-0.2 bg-orange-600 text-white rounded-full text-[9px] font-mono-nums">
-            {grenadeCount}
-          </span>
-        </button>
-      )}
-
-      {/* 12. INVENTORY Shortcut Button */}
-      {renderPositioned(
-        'inventory',
-        <button
-          onClick={() => {
-            if (!customizing) onOpenInventory();
-          }}
-          aria-label="Backpack"
-          className="w-12 h-12 rounded-full bg-black/38 active:bg-white/20 border-2 border-white/40 text-white/90 flex flex-col items-center justify-center text-[8px] font-bold cursor-pointer"
-        >
-          <Backpack className="w-4 h-4" />
-          <span>BAG</span>
-        </button>
-      )}
+      {/* 10. CONTEXTUAL FRAG GRENADE Button (Only appears when you actually have grenades) */}
+      {(customizing || grenadeCount > 0) &&
+        renderPositioned(
+          'grenade',
+          <button
+            onClick={() => {
+              if (!customizing && grenadeCount > 0) onThrowGrenade?.();
+            }}
+            aria-label="Throw Frag Grenade"
+            className="relative w-11 h-11 rounded-full border-2 bg-black/40 active:bg-orange-600/80 border-orange-400/70 text-orange-200 flex items-center justify-center cursor-pointer"
+          >
+            <GrenadePinIcon />
+            <span className="absolute -top-1 -right-1 px-1.5 bg-orange-600 text-white rounded-full text-[9px] font-mono-nums">
+              {grenadeCount}
+            </span>
+          </button>
+        )}
     </>
   );
 };

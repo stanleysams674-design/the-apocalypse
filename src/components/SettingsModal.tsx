@@ -666,14 +666,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Sun className="w-4 h-4 text-amber-400" />
                   Daytime & Time of Day Override
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
-                      { id: 'dynamic', label: 'Dynamic (Cycle)' },
-                      { id: 'morning', label: 'Morning (08:00)' },
-                      { id: 'noon', label: 'Noon (12:00)' },
-                      { id: 'sunset', label: 'Sunset (17:30)' },
-                      { id: 'night', label: 'Night (22:00)' },
+                      { id: 'dynamic', label: 'Dynamic (Daylight)' },
+                      { id: 'morning', label: 'Morning (08:30)' },
+                      { id: 'noon', label: 'Midday (12:00)' },
+                      { id: 'sunset', label: 'Afternoon (16:15)' },
                     ] as const
                   ).map((to) => (
                     <button

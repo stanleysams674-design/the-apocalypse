@@ -3,9 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0B0E11" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Apocalypse" />
     <title>THE APOCALYPSE — 3D Open-World Zombie Survival</title>
-    <link rel="icon" type="image/png" href="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
-    <link rel="apple-touch-icon" href="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta
       name="description"
       content="A playable 3D open-world zombie survival game developed and created by Stanley Sams featuring 11 unique playable characters, an AI crew, drivable vehicles, shelter building, infection mechanics, and real-time multiplayer."
@@ -15,7 +20,7 @@
       property="og:description"
       content="Survive the outbreak with eleven unique survivors, explore an overrun city, drive vehicles, fortify your shelter, find the cure, and team up in real-time multiplayer."
     />
-    <meta property="og:image" content="/assets/aistudio/39D1E6E3-4D4E-4DF3-9A9E-2DDC4AD63492_2fd80f2e.png" />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -27,23 +32,6 @@
   </head>
   <body class="bg-[#0B0E11] text-[#E6E9ED] antialiased overflow-hidden select-none">
     <div id="root"></div>
-    <script>
-      // Clear any stale service workers or caches from previous sessions
-      if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.getRegistrations().then(function(registrations) {
-          for (var reg of registrations) {
-            reg.unregister();
-          }
-        });
-      }
-      if ('caches' in window) {
-        caches.keys().then(function(names) {
-          for (var name of names) {
-            caches.delete(name);
-          }
-        });
-      }
-    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

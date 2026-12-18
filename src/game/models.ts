@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ACCESSORIES, HAIR_STYLES } from './data';
-import { getOrCreateFaceTexture, getOrCreateSkinTexture } from './textures';
+import {
+  getOrCreateFaceRoughnessTexture,
+  getOrCreateFaceTexture,
+  getOrCreateSkinTexture,
+} from './textures';
 import {
   CharacterCustomization,
   CharacterDefinition,
@@ -102,32 +106,41 @@ function makeClothMat(
 
 function makeSkinMat(color: string, isZombie = false, skinNormal?: THREE.Texture) {
   const skinMap = getOrCreateSkinTexture(color, isZombie);
-  const subsurfaceColor = new THREE.Color(color).lerp(
-    new THREE.Color(isZombie ? '#434d3e' : '#e89578'),
-    isZombie ? 0.35 : 0.42
-  );
+  if (isZombie) {
+    // Lightweight PBR Standard material for hordes (drastically reduces fragment shader heat)
+    return new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: skinMap,
+      roughness: 0.84,
+      metalness: 0.02,
+      normalMap: skinNormal || null,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+    });
+  }
+  const subsurfaceColor = new THREE.Color(color).lerp(new THREE.Color('#ee9172'), 0.48);
   return new THREE.MeshPhysicalMaterial({
     color: '#ffffff',
     map: skinMap,
-    roughness: isZombie ? 0.84 : 0.54,
+    roughness: 0.5,
     metalness: 0.0,
     ior: 1.4,
-    specularIntensity: isZombie ? 0.16 : 0.46,
-    specularColor: new THREE.Color('#ffe9d8'),
-    sheen: isZombie ? 0.1 : 0.34,
-    sheenRoughness: 0.66,
+    specularIntensity: 0.5,
+    specularColor: new THREE.Color('#ffede0'),
+    sheen: 0.4,
+    sheenRoughness: 0.58,
     sheenColor: subsurfaceColor,
     normalMap: skinNormal || null,
-    normalScale: new THREE.Vector2(0.18, 0.18),
+    normalScale: new THREE.Vector2(0.15, 0.15),
   });
 }
 
-// High-resolution sculpted human head geometry with brow ridge, eye-socket recesses, extruded nose bridge/tip & defined jaw (zero cartoon spheres)
+// High-resolution sculpted human head geometry with brow ridge, orbital sockets, eyelids, nasal bridge/tip/wings, sculpted lips, cheekbones & realistic jaw
 function createSculptedHeadGeometry(
   isZombie = false,
   faceShape: string = 'oval'
 ): THREE.BufferGeometry {
-  const geo = new THREE.SphereGeometry(0.125, 34, 28);
+  // High-detail sculpting for humans; lightweight topology for large zombie hordes
+  const geo = new THREE.SphereGeometry(0.125, isZombie ? 18 : 36, isZombie ? 14 : 30);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
@@ -158,39 +171,56 @@ function createSculptedHeadGeometry(
       z *= 1 - templeT * 0.045;
     }
 
-    // Brow ridge & subtle orbital eye-socket recesses (+X face)
-    if (x > 0.045 && normY > 0.15 && normY < 0.34) {
-      const browBand = Math.exp(-Math.pow((normY - 0.22) / 0.08, 2));
-      const lateralT = Math.max(0, 1 - Math.abs(normZ) / 0.7);
-      x += (isZombie ? 0.011 : 0.0075) * browBand * lateralT;
+    // Supraorbital brow ridge with natural central glabella plane & orbital eye-socket recesses (+X face)
+    if (x > 0.045 && normY > 0.15 && normY < 0.35) {
+      const browBand = Math.exp(-Math.pow((normY - 0.225) / 0.075, 2));
+      const lateralT = Math.max(0, 1 - Math.abs(normZ) / 0.72);
+      const glabellaSoft = 1 - 0.22 * Math.exp(-Math.pow(z / 0.015, 2));
+      x += (isZombie ? 0.012 : 0.0085) * browBand * lateralT * glabellaSoft;
     }
-    if (x > 0.065 && normY > -0.02 && normY < 0.17) {
-      const eyeSocketY = Math.exp(-Math.pow((normY - 0.08) / 0.065, 2));
-      const eyeSocketZ = Math.exp(-Math.pow((Math.abs(z) - 0.036) / 0.021, 2));
-      x -= (isZombie ? 0.011 : 0.008) * eyeSocketY * eyeSocketZ;
-    }
-
-    // Organically extruded nasal bridge, tip & alar wings directly from facial vertices (no glued-on spheres!)
-    if (x > 0.05 && normY > -0.24 && normY < 0.18) {
-      const bridgeProfile = Math.max(0, (0.18 - normY) / 0.34);
-      const tipBell = Math.exp(-Math.pow((normY + 0.13) / 0.095, 2));
-      const centerRidge = Math.exp(-Math.pow(z / 0.014, 2));
-      const alarFlare = Math.exp(-Math.pow((normY + 0.155) / 0.055, 2)) * Math.exp(-Math.pow((Math.abs(z) - 0.014) / 0.009, 2));
-      const bridgeAmt = Math.min(1.0, bridgeProfile) * 0.013 + tipBell * 0.011;
-      x += bridgeAmt * centerRidge + alarFlare * 0.0065;
-    }
-
-    // Cheekbones (zygomatic arch) & subtle mouth/philtrum mound
-    if (normY > -0.1 && normY < 0.14 && x > 0.015) {
-      const cheekT = Math.exp(-Math.pow((normY - 0.02) / 0.09, 2));
-      if (Math.abs(z) > 0.042 && x > 0.03) {
-        x += (isZombie ? 0.011 : 0.007) * cheekT;
-        z *= 1 + (faceShape === 'diamond' || faceShape === 'heart' ? 0.045 : 0.025) * cheekT;
+    if (x > 0.065 && normY > -0.04 && normY < 0.18) {
+      const eyeSocketY = Math.exp(-Math.pow((normY - 0.082) / 0.064, 2));
+      const eyeSocketZ = Math.exp(-Math.pow((Math.abs(z) - 0.036) / 0.022, 2));
+      x -= (isZombie ? 0.012 : 0.0092) * eyeSocketY * eyeSocketZ;
+      // Subtle upper-eyelid hood & lower-eyelid rim volume inside the orbital cavity
+      if (!isZombie) {
+        const lidRimY = Math.exp(-Math.pow((normY - 0.12) / 0.024, 2)) + 0.55 * Math.exp(-Math.pow((normY - 0.036) / 0.022, 2));
+        x += 0.0028 * lidRimY * eyeSocketZ;
       }
     }
-    if (x > 0.06 && normY > -0.52 && normY < -0.26) {
+
+    // Organically extruded nasal bridge, tip, septum & alar nostril wings directly from facial vertices
+    if (x > 0.05 && normY > -0.25 && normY < 0.18) {
+      const bridgeProfile = Math.max(0, (0.18 - normY) / 0.34);
+      const tipBell = Math.exp(-Math.pow((normY + 0.135) / 0.088, 2));
+      const centerRidge = Math.exp(-Math.pow(z / 0.0135, 2));
+      const alarFlare =
+        Math.exp(-Math.pow((normY + 0.16) / 0.05, 2)) *
+        Math.exp(-Math.pow((Math.abs(z) - 0.0145) / 0.0085, 2));
+      const bridgeAmt = Math.min(1.0, bridgeProfile) * 0.0145 + tipBell * 0.013;
+      x += bridgeAmt * centerRidge + alarFlare * 0.0075;
+    }
+
+    // Sculpted zygomatic cheekbones, upper/lower vermilion lip contour, philtrum dimple & mentolabial chin sulcus
+    if (normY > -0.12 && normY < 0.14 && x > 0.015) {
+      const cheekT = Math.exp(-Math.pow((normY - 0.015) / 0.088, 2));
+      if (Math.abs(z) > 0.04 && x > 0.03) {
+        x += (isZombie ? 0.011 : 0.0082) * cheekT;
+        z *= 1 + (faceShape === 'diamond' || faceShape === 'heart' ? 0.048 : 0.028) * cheekT;
+      }
+    }
+    if (x > 0.06 && normY > -0.58 && normY < -0.22) {
       const mouthMound = Math.exp(-Math.pow((normY + 0.39) / 0.11, 2)) * Math.exp(-Math.pow(z / 0.036, 2));
-      x += 0.0065 * mouthMound;
+      x += 0.0062 * mouthMound;
+      if (!isZombie) {
+        // Distinct upper and lower lip volume with subtle parting groove & chin sulcus beneath lower lip
+        const lipSpan = Math.exp(-Math.pow(z / 0.024, 2));
+        const upperLip = Math.exp(-Math.pow((normY + 0.345) / 0.032, 2));
+        const lowerLip = Math.exp(-Math.pow((normY + 0.425) / 0.036, 2));
+        const lipPart = Math.exp(-Math.pow((normY + 0.388) / 0.016, 2));
+        const chinSulcus = Math.exp(-Math.pow((normY + 0.51) / 0.04, 2)) * Math.exp(-Math.pow(z / 0.03, 2));
+        x += (upperLip * 0.0046 + lowerLip * 0.0052 - lipPart * 0.0026) * lipSpan - chinSulcus * 0.0038;
+      }
     }
 
     // Jaw, mandibular angle & chin shaping per character anatomy
@@ -396,7 +426,8 @@ function createAnatomicalTorsoGeometry(
     new THREE.Vector2(0.006, 0.67),
   ];
 
-  const geo = new THREE.LatheGeometry(pts, 28);
+  const isZombieBuild = typeof build === 'string' && build.startsWith('zombie_');
+  const geo = new THREE.LatheGeometry(pts, isZombieBuild ? 16 : 26);
   geo.scale(1, 1, depthRatio);
 
   const pos = geo.attributes.position;
@@ -414,28 +445,39 @@ function createAnatomicalTorsoGeometry(
     // Natural glute curve at pelvis base (-Z) & sculpted lumbar curve + spinal furrow along back
     if (y > 0.0 && y < 0.14 && z < 0) {
       const gt = Math.sin(((y - 0.0) / 0.14) * Math.PI);
-      const gluteAmp = femBust > 0 ? 0.026 : 0.016;
+      const gluteAmp = femBust > 0 ? 0.028 : 0.016;
       z -= gluteAmp * gt;
     }
     if (y >= 0.15 && y < 0.34 && z < 0) {
       const lt = Math.sin(((y - 0.15) / 0.19) * Math.PI);
-      z += 0.015 * lt;
+      z += 0.016 * lt;
     }
-    // Subtle posterior spinal valley + erector/latissimus fullness on either side of spine
-    if (y > 0.18 && y < 0.56 && z < -0.02) {
-      const spineGroove = Math.exp(-Math.pow(x / 0.028, 2)) * Math.sin(((y - 0.18) / 0.38) * Math.PI);
-      const latSweep = Math.exp(-Math.pow((Math.abs(x) - 0.095) / 0.06, 2)) * Math.sin(((y - 0.24) / 0.32) * Math.PI);
-      z += 0.009 * spineGroove;
-      z -= (build === 'heavy_muscular' || build === 'muscular' ? 0.018 : 0.009) * latSweep;
+    // Posterior spinal valley, erector/latissimus sweep & realistic scapulae (shoulder blades)
+    if (y > 0.18 && y < 0.57 && z < -0.02) {
+      const spineGroove = Math.exp(-Math.pow(x / 0.028, 2)) * Math.sin(((y - 0.18) / 0.39) * Math.PI);
+      const latSweep = Math.exp(-Math.pow((Math.abs(x) - 0.095) / 0.06, 2)) * Math.sin(((y - 0.24) / 0.33) * Math.PI);
+      const scapula =
+        Math.exp(-Math.pow((y - 0.49) / 0.065, 2)) *
+        Math.exp(-Math.pow((Math.abs(x) - 0.088) / 0.048, 2));
+      z += 0.0095 * spineGroove;
+      z -= (build === 'heavy_muscular' || build === 'muscular' ? 0.019 : 0.01) * latSweep + 0.007 * scapula;
     }
 
-    // Defined muscular pectoralis major shelves with subtle central sternum groove on male athletic/muscular builds
+    // Defined muscular pectoralis major shelves with central sternum groove on male athletic/muscular builds
     if (femBust === 0 && bellyOut === 0 && y > 0.35 && y < 0.55 && z > 0.015) {
       const pecVertical = Math.sin(((y - 0.35) / 0.2) * Math.PI);
       const pecPeak = Math.exp(-Math.pow((Math.abs(x) - 0.088) / 0.065, 2));
       const sternumDip = Math.exp(-Math.pow(x / 0.024, 2));
-      const pecAmp = build === 'heavy_muscular' ? 0.028 : build === 'muscular' ? 0.024 : build === 'athletic' ? 0.016 : 0.01;
-      z += pecAmp * pecVertical * pecPeak - 0.006 * pecVertical * sternumDip;
+      const pecAmp = build === 'heavy_muscular' ? 0.03 : build === 'muscular' ? 0.025 : build === 'athletic' ? 0.017 : 0.011;
+      z += pecAmp * pecVertical * pecPeak - 0.0065 * pecVertical * sternumDip;
+    }
+
+    // Subtle clavicle (collarbone) ridge & suprasternal notch at top of chest for lifelike human shoulder line
+    if (!isZombieBuild && y > 0.54 && y < 0.615 && z > 0.01) {
+      const clavY = Math.exp(-Math.pow((y - 0.578) / 0.018, 2));
+      const clavRidge = Math.exp(-Math.pow((Math.abs(x) - 0.092) / 0.055, 2));
+      const neckNotch = Math.exp(-Math.pow(x / 0.026, 2));
+      z += 0.0065 * clavY * clavRidge - 0.005 * clavY * neckNotch;
     }
 
     // Subtle rectus abdominis / oblique athletic abdominal taper on lean/muscular/athletic builds
@@ -448,7 +490,7 @@ function createAnatomicalTorsoGeometry(
     // Trapezius slope upward along upper back/neck base (y = 0.56 .. 0.65)
     if (y > 0.55 && z < 0.02) {
       const trapT = Math.min(1, (y - 0.55) / 0.1);
-      z -= 0.01 * Math.sin(trapT * Math.PI);
+      z -= 0.011 * Math.sin(trapT * Math.PI);
     }
 
     // Slightly overweight rounded midsection on +Z front (MK, Lewis, Special Infected, Bloater)
@@ -522,7 +564,8 @@ function createAnatomicalLimbGeometry(
   midR: number,
   botR: number,
   length: number,
-  contour: 'thigh' | 'calf' | 'bicep' | 'forearm' | 'neck' = 'bicep'
+  contour: 'thigh' | 'calf' | 'bicep' | 'forearm' | 'neck' = 'bicep',
+  segments = 20
 ): THREE.BufferGeometry {
   let pts: THREE.Vector2[];
 
@@ -553,7 +596,7 @@ function createAnatomicalLimbGeometry(
     ];
   }
 
-  const geo = new THREE.LatheGeometry(pts, 20);
+  const geo = new THREE.LatheGeometry(pts, segments);
   geo.translate(0, -length, 0);
 
   const pos = geo.attributes.position;
@@ -564,28 +607,32 @@ function createAnatomicalLimbGeometry(
     const t = Math.min(1, Math.max(0, -y / length));
 
     if (contour === 'thigh') {
-      // Sculpted vastus lateralis outer sweep + rectus femoris anterior quad fullness + clean taper above knee
+      // Sculpted vastus lateralis outer sweep + rectus femoris anterior quad + subtle patella kneecap contour
       x *= 0.96;
       z *= 1.08;
-      if (z > 0) z += Math.sin(t * Math.PI) * topR * 0.16;
+      if (z > 0) {
+        z += Math.sin(t * Math.PI) * topR * 0.16;
+        const patella = Math.exp(-Math.pow((t - 0.94) / 0.08, 2));
+        z += patella * botR * 0.12;
+      }
       if (z < 0) z -= Math.sin(t * Math.PI * 0.85) * topR * 0.08;
     } else if (contour === 'calf') {
       // Defined gastrocnemius twin-head muscle curve high on posterior shin tapering into Achilles tendon
       const gastro = Math.sin(Math.max(0, Math.min(1, (t - 0.08) / 0.54)) * Math.PI);
-      if (z < 0) z -= gastro * topR * 0.42;
+      if (z < 0) z -= gastro * topR * 0.44;
       x *= 0.94;
       z *= 1.06;
     } else if (contour === 'bicep') {
       // Sculpted deltoid teardrop cap curving seamlessly down into bicep peak (+Z) and tricep sweep (-Z)
       const deltMask = Math.exp(-Math.pow(t / 0.22, 2));
-      x *= 0.95 + deltMask * 0.14;
+      x *= 0.95 + deltMask * 0.15;
       z *= 1.06;
-      if (z > 0) z += Math.sin(t * Math.PI) * topR * 0.15;
-      if (z < 0) z -= Math.sin(Math.max(0, t - 0.15) * Math.PI) * topR * 0.1;
+      if (z > 0) z += Math.sin(t * Math.PI) * topR * 0.16;
+      if (z < 0) z -= Math.sin(Math.max(0, t - 0.15) * Math.PI) * topR * 0.11;
     } else if (contour === 'forearm') {
       // Muscular upper brachioradialis taper into oval anatomical wrist
       const brachio = Math.exp(-Math.pow((t - 0.24) / 0.2, 2));
-      const wristFlat = 1 - t * 0.28;
+      const wristFlat = 1 - t * 0.3;
       z *= wristFlat * (1 + brachio * 0.08);
       x *= 1 + brachio * 0.1 + (1 - t) * 0.05;
     } else if (contour === 'neck') {
@@ -853,67 +900,79 @@ export function equipWeaponOnRig(
   return weaponRig;
 }
 
-// Organic curved hair strands / sculpted hairstyles (zero box hair)
-function addSculptedHair(
-  headGroup: THREE.Group,
-  hairStyle: string,
-  hairMat: THREE.Material,
-  charId?: string
-) {
-  const baseCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.138, 30, 24, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    hairMat
-  );
-  baseCap.scale.set(0.94, 1.18, 1.08);
-  baseCap.position.set(0, 0.21, -0.015);
-  baseCap.castShadow = true;
-  headGroup.add(baseCap);
+// Cached single-draw-call merged hairstyles (cuts 12-16 draw calls per character down to 1!)
+const mergedHairGeoCache = new Map<string, THREE.BufferGeometry>();
 
-  // Full-coverage frontal hairline dome positioned cleanly above the forehead (100% face and small forehead visibility)
-  const frontHairline = new THREE.Mesh(
-    new THREE.SphereGeometry(0.12, 22, 16, Math.PI * 0.25, Math.PI * 1.5, 0, Math.PI * 0.42),
-    hairMat
-  );
-  frontHairline.scale.set(0.95, 0.62, 0.98);
-  frontHairline.position.set(0, 0.28, -0.025);
-  frontHairline.castShadow = true;
-  headGroup.add(frontHairline);
+function getMergedHairGeometry(hairStyle: string, charId?: string): THREE.BufferGeometry {
+  const key = `${hairStyle}_${charId === 'samantha' ? 'sam' : 'std'}`;
+  const cached = mergedHairGeoCache.get(key);
+  if (cached) return cached;
 
-  const addCurvedStrand = (points: THREE.Vector3[], radius: number) => {
+  const parts: THREE.BufferGeometry[] = [];
+  const pushGeo = (
+    g: THREE.BufferGeometry,
+    px = 0,
+    py = 0,
+    pz = 0,
+    sx = 1,
+    sy = 1,
+    sz = 1,
+    rx = 0,
+    ry = 0,
+    rz = 0
+  ) => {
+    const ng = g.index ? g.toNonIndexed() : g;
+    if (sx !== 1 || sy !== 1 || sz !== 1) ng.scale(sx, sy, sz);
+    if (rx !== 0) ng.rotateX(rx);
+    if (ry !== 0) ng.rotateY(ry);
+    if (rz !== 0) ng.rotateZ(rz);
+    if (px !== 0 || py !== 0 || pz !== 0) ng.translate(px, py, pz);
+    parts.push(ng);
+    if (ng !== g) g.dispose();
+  };
+
+  pushGeo(
+    new THREE.SphereGeometry(0.138, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    0,
+    0.21,
+    -0.015,
+    0.94,
+    1.18,
+    1.08
+  );
+  pushGeo(
+    new THREE.SphereGeometry(0.12, 18, 12, Math.PI * 0.25, Math.PI * 1.5, 0, Math.PI * 0.42),
+    0,
+    0.28,
+    -0.025,
+    0.95,
+    0.62,
+    0.98
+  );
+
+  const addStrand = (points: THREE.Vector3[], radius: number) => {
     const curve = new THREE.CatmullRomCurve3(points);
-    const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, radius, 8, false), hairMat);
-    tube.castShadow = true;
-    headGroup.add(tube);
+    pushGeo(new THREE.TubeGeometry(curve, 10, radius, 7, false));
   };
 
   if (hairStyle === 'short_fade') {
-    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.122, 18, 14), hairMat);
-    crown.scale.set(0.94, 0.48, 1.07);
-    crown.position.set(0, 0.32, -0.005);
-    crown.castShadow = true;
-    headGroup.add(crown);
-    // Neat clean hairline fade detail
+    pushGeo(new THREE.SphereGeometry(0.122, 16, 12), 0, 0.32, -0.005, 0.94, 0.48, 1.07);
     for (let i = -3; i <= 3; i++) {
-      const strand = new THREE.Mesh(new THREE.CapsuleGeometry(0.008, 0.04, 4, 8), hairMat);
-      strand.position.set(i * 0.026, 0.28, 0.092);
-      strand.rotation.x = 0.35;
-      headGroup.add(strand);
+      pushGeo(new THREE.CapsuleGeometry(0.008, 0.04, 3, 6), i * 0.026, 0.28, 0.092, 1, 1, 1, 0.35);
     }
   } else if (hairStyle === 'buzz') {
-    const buzzCap = new THREE.Mesh(new THREE.SphereGeometry(0.128, 20, 16), hairMat);
-    buzzCap.scale.set(0.95, 1.02, 1.04);
-    buzzCap.position.set(0, 0.21, -0.01);
-    headGroup.add(buzzCap);
+    pushGeo(new THREE.SphereGeometry(0.128, 18, 14), 0, 0.21, -0.01, 0.95, 1.02, 1.04);
   } else if (hairStyle === 'afro') {
     for (let i = 0; i < 12; i++) {
       const a = (i / 12) * Math.PI * 2;
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.082, 14, 12), hairMat);
-      puff.position.set(Math.cos(a) * 0.084, 0.29 + (i % 3) * 0.03, Math.sin(a) * 0.084 - 0.015);
-      headGroup.add(puff);
+      pushGeo(
+        new THREE.SphereGeometry(0.082, 12, 10),
+        Math.cos(a) * 0.084,
+        0.29 + (i % 3) * 0.03,
+        Math.sin(a) * 0.084 - 0.015
+      );
     }
-    const topPuff = new THREE.Mesh(new THREE.SphereGeometry(0.142, 16, 14), hairMat);
-    topPuff.position.set(0, 0.34, -0.015);
-    headGroup.add(topPuff);
+    pushGeo(new THREE.SphereGeometry(0.142, 14, 12), 0, 0.34, -0.015);
   } else if (hairStyle === 'locs' || hairStyle === 'braids') {
     const count = hairStyle === 'braids' ? 14 : 10;
     for (let i = 0; i < count; i++) {
@@ -922,7 +981,7 @@ function addSculptedHair(
       const rx = Math.cos(angle) * 0.118;
       const rz = Math.sin(angle) * 0.128;
       const len = hairStyle === 'braids' ? 0.36 : 0.28;
-      addCurvedStrand(
+      addStrand(
         [
           new THREE.Vector3(rx * 0.78, 0.28, rz * 0.78 - 0.01),
           new THREE.Vector3(rx * 1.12, 0.18, rz * 1.12 - 0.025),
@@ -933,12 +992,9 @@ function addSculptedHair(
       );
     }
   } else if (hairStyle === 'ponytail') {
-    const tie = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.007, 8, 16), makeMat('#06b6d4', 0.45, 0.2));
-    tie.position.set(0, 0.24, -0.145);
-    headGroup.add(tie);
     for (let i = -2; i <= 2; i++) {
       const ox = i * 0.014;
-      addCurvedStrand(
+      addStrand(
         [
           new THREE.Vector3(ox, 0.25, -0.13),
           new THREE.Vector3(ox * 1.4, 0.17, -0.22),
@@ -949,13 +1005,10 @@ function addSculptedHair(
       );
     }
   } else if (hairStyle === 'bun') {
-    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.078, 16, 14), hairMat);
-    bun.scale.set(1.08, 0.88, 0.94);
-    bun.position.set(0, 0.325, -0.11);
-    headGroup.add(bun);
+    pushGeo(new THREE.SphereGeometry(0.078, 14, 12), 0, 0.325, -0.11, 1.08, 0.88, 0.94);
     if (charId === 'samantha') {
       [-1, 1].forEach((side) => {
-        addCurvedStrand(
+        addStrand(
           [
             new THREE.Vector3(side * 0.088, 0.27, 0.06),
             new THREE.Vector3(side * 0.108, 0.18, 0.082),
@@ -973,7 +1026,7 @@ function addSculptedHair(
       const angle = Math.PI * 0.62 + t * Math.PI * 1.76;
       const sx = Math.cos(angle) * 0.124;
       const sz = Math.sin(angle) * 0.134;
-      addCurvedStrand(
+      addStrand(
         [
           new THREE.Vector3(sx * 0.84, 0.27, sz * 0.84 - 0.01),
           new THREE.Vector3(sx * 1.15, 0.15, sz * 1.1 - 0.02),
@@ -986,7 +1039,7 @@ function addSculptedHair(
   } else if (hairStyle === 'spiky') {
     for (let i = 0; i < 9; i++) {
       const ox = (i - 4) * 0.025;
-      addCurvedStrand(
+      addStrand(
         [
           new THREE.Vector3(ox, 0.29, 0.03 - Math.abs(ox) * 0.38),
           new THREE.Vector3(ox * 1.18, 0.37, 0.042),
@@ -996,9 +1049,8 @@ function addSculptedHair(
       );
     }
   } else {
-    // Slick swept-back natural volume (salt-and-pepper temples for Lewis)
     for (let i = -3; i <= 3; i++) {
-      addCurvedStrand(
+      addStrand(
         [
           new THREE.Vector3(i * 0.032, 0.29, 0.09),
           new THREE.Vector3(i * 0.038, 0.335, 0.012),
@@ -1007,15 +1059,38 @@ function addSculptedHair(
         0.026
       );
     }
-    if (charId === 'lewis') {
-      const silverMat = makeMat('#9ca3af', 0.72, 0.12);
-      [-0.108, 0.108].forEach((tx) => {
-        const temple = new THREE.Mesh(new THREE.SphereGeometry(0.034, 10, 10), silverMat);
-        temple.scale.set(0.42, 1.4, 1.25);
-        temple.position.set(tx, 0.255, 0.01);
-        headGroup.add(temple);
-      });
-    }
+  }
+
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  mergedHairGeoCache.set(key, merged);
+  return merged;
+}
+
+// Organic curved hair strands / sculpted hairstyles merged into a single fast draw call
+function addSculptedHair(
+  headGroup: THREE.Group,
+  hairStyle: string,
+  hairMat: THREE.Material,
+  charId?: string
+) {
+  const hairMesh = new THREE.Mesh(getMergedHairGeometry(hairStyle, charId), hairMat);
+  hairMesh.castShadow = true;
+  headGroup.add(hairMesh);
+
+  if (hairStyle === 'ponytail') {
+    const tie = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.007, 6, 14), makeMat('#06b6d4', 0.45, 0.2));
+    tie.position.set(0, 0.24, -0.145);
+    headGroup.add(tie);
+  }
+  if (charId === 'lewis' && hairStyle !== 'buzz' && hairStyle !== 'afro') {
+    const silverMat = makeMat('#9ca3af', 0.72, 0.12);
+    [-0.108, 0.108].forEach((tx) => {
+      const temple = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), silverMat);
+      temple.scale.set(0.42, 1.4, 1.25);
+      temple.position.set(tx, 0.255, 0.01);
+      headGroup.add(temple);
+    });
   }
 }
 
@@ -1152,19 +1227,20 @@ export function createCharacterModel(
     ageLines: ap.ageLines,
     faceShape: ap.faceShape,
   });
-  const faceSubsurface = new THREE.Color(charDef.skinColor).lerp(new THREE.Color('#e89578'), 0.42);
+  const faceSubsurface = new THREE.Color(charDef.skinColor).lerp(new THREE.Color('#ee9172'), 0.48);
   const headFaceMat = new THREE.MeshPhysicalMaterial({
     map: faceTex,
-    roughness: 0.54,
+    roughnessMap: getOrCreateFaceRoughnessTexture(),
+    roughness: 1.0,
     metalness: 0.0,
     ior: 1.4,
-    specularIntensity: 0.45,
-    specularColor: new THREE.Color('#ffe9d8'),
-    sheen: 0.32,
-    sheenRoughness: 0.66,
+    specularIntensity: 0.52,
+    specularColor: new THREE.Color('#ffede0'),
+    sheen: 0.42,
+    sheenRoughness: 0.56,
     sheenColor: faceSubsurface,
     normalMap: shared?.skinNormal || null,
-    normalScale: new THREE.Vector2(0.16, 0.16),
+    normalScale: new THREE.Vector2(0.14, 0.14),
   });
 
   // Ground contact shadow
@@ -1497,14 +1573,23 @@ export function createCharacterModel(
   lowerLip.visible = false;
   headGroup.add(lowerLip);
 
-  // Contoured human ear pinnae (helix shell nestled close along skull sides)
+  // Sculpted human ear pinnae (curved outer helix + soft lobe nestled naturally against skull sides)
   [-1, 1].forEach((side) => {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.02, 10, 10), skinMat);
-    ear.scale.set(0.32, 1.18, 0.72);
-    ear.position.set(side * 0.103, 0.201, -0.008);
-    ear.rotation.y = side * 0.28;
-    ear.rotation.z = side * -0.08;
-    headGroup.add(ear);
+    const earGroup = new THREE.Group();
+    const earShell = new THREE.Mesh(new THREE.SphereGeometry(0.019, 10, 10), skinMat);
+    earShell.scale.set(0.3, 1.2, 0.72);
+    const earHelix = new THREE.Mesh(
+      new THREE.TorusGeometry(0.013, 0.0038, 6, 12, Math.PI * 1.35),
+      skinMat
+    );
+    earHelix.rotation.y = Math.PI / 2;
+    earHelix.rotation.z = -0.35;
+    earHelix.position.set(side * 0.003, 0.003, -0.002);
+    earGroup.add(earShell, earHelix);
+    earGroup.position.set(side * 0.103, 0.201, -0.008);
+    earGroup.rotation.y = side * 0.28;
+    earGroup.rotation.z = side * -0.08;
+    headGroup.add(earGroup);
   });
 
   addSculptedHair(headGroup, hairStyle, hairMat, charDef.id);
@@ -1652,16 +1737,88 @@ function getZombieSharedGeos(
         ? 'broad'
         : 'angular'
     ),
-    neck: createAnatomicalLimbGeometry(0.05 * limbScale, 0.054 * limbScale, 0.064 * limbScale, 0.11, 'neck'),
+    neck: createAnatomicalLimbGeometry(0.05 * limbScale, 0.054 * limbScale, 0.064 * limbScale, 0.11, 'neck', 10),
     torso: createAnatomicalTorsoGeometry(torsoBuild, 'male'),
     pelvis: createAnatomicalPelvisGeometry(hipX, false, torsoBuild === 'zombie_bloater'),
-    thigh: createAnatomicalLimbGeometry(0.082 * limbScale, 0.068 * limbScale, 0.052 * limbScale, 0.4, 'thigh'),
-    calf: createAnatomicalLimbGeometry(0.052 * limbScale, 0.056 * limbScale, 0.04 * limbScale, 0.37, 'calf'),
-    bicep: createAnatomicalLimbGeometry(0.054 * limbScale, 0.05 * limbScale, 0.04 * limbScale, 0.28, 'bicep'),
-    forearm: createAnatomicalLimbGeometry(0.042 * limbScale, 0.039 * limbScale, 0.028 * limbScale, 0.27, 'forearm'),
+    thigh: createAnatomicalLimbGeometry(0.082 * limbScale, 0.068 * limbScale, 0.052 * limbScale, 0.4, 'thigh', 12),
+    calf: createAnatomicalLimbGeometry(0.052 * limbScale, 0.056 * limbScale, 0.04 * limbScale, 0.37, 'calf', 12),
+    bicep: createAnatomicalLimbGeometry(0.054 * limbScale, 0.05 * limbScale, 0.04 * limbScale, 0.28, 'bicep', 10),
+    forearm: createAnatomicalLimbGeometry(0.042 * limbScale, 0.039 * limbScale, 0.028 * limbScale, 0.27, 'forearm', 10),
   };
   zombieGeoCache.set(key, set);
   return set;
+}
+
+// Pooled lightweight materials for zombies so 40+ horde zombies never spawn duplicate heavy Physical shaders
+interface ZombieMaterialPack {
+  skin: THREE.MeshStandardMaterial;
+  headFace: THREE.MeshStandardMaterial;
+  cloth: THREE.MeshStandardMaterial;
+  pants: THREE.MeshStandardMaterial;
+  boot: THREE.MeshStandardMaterial;
+  armour: THREE.MeshStandardMaterial;
+  rag: THREE.MeshStandardMaterial;
+  grime: THREE.MeshStandardMaterial;
+  eyeGlow: THREE.MeshStandardMaterial;
+  mattedHair: THREE.MeshStandardMaterial;
+}
+const zombieMatPackCache = new Map<string, ZombieMaterialPack>();
+const SHARED_ZOMBIE_BOOT_MAT = new THREE.MeshStandardMaterial({ color: '#1a1816', roughness: 0.86, metalness: 0.06 });
+const SHARED_ZOMBIE_RAG_MAT = new THREE.MeshStandardMaterial({ color: '#262422', roughness: 0.96, metalness: 0.02 });
+const SHARED_ZOMBIE_GRIME_MAT = new THREE.MeshStandardMaterial({ color: '#3a1b1b', roughness: 0.92, metalness: 0.04 });
+const SHARED_ZOMBIE_HAIR_MAT = new THREE.MeshStandardMaterial({ color: '#1f1d1a', roughness: 0.94, metalness: 0.02 });
+
+function getPooledZombieMaterials(
+  archetype: ZombieArchetype,
+  skinColor: string,
+  clothColor: string,
+  pantsColor: string,
+  eyeColor: string,
+  shared?: ModelSharedMaps
+): ZombieMaterialPack {
+  const key = `${archetype}_${clothColor}_${pantsColor}`;
+  const cached = zombieMatPackCache.get(key);
+  if (cached) return cached;
+
+  const zFaceTex = getOrCreateFaceTexture({
+    skinColor,
+    gender: 'male',
+    hairColor: '#23201e',
+    isZombie: true,
+    eyeColor,
+    zombieTier: archetype,
+  });
+
+  const pack: ZombieMaterialPack = {
+    skin: makeSkinMat(skinColor, true, shared?.skinNormal) as THREE.MeshStandardMaterial,
+    headFace: new THREE.MeshStandardMaterial({
+      map: zFaceTex,
+      roughness: 0.84,
+      metalness: 0.02,
+      normalMap: shared?.skinNormal || null,
+      normalScale: new THREE.Vector2(0.22, 0.22),
+    }),
+    cloth: new THREE.MeshStandardMaterial({
+      color: clothColor,
+      roughness: 0.92,
+      metalness: 0.03,
+      normalMap: shared?.fabricNormal || null,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+    }),
+    pants: new THREE.MeshStandardMaterial({
+      color: pantsColor,
+      roughness: 0.92,
+      metalness: 0.03,
+    }),
+    boot: SHARED_ZOMBIE_BOOT_MAT,
+    armour: makeMat(archetype === 'boss' ? '#20242c' : '#2b3542', 0.4, 0.72),
+    rag: SHARED_ZOMBIE_RAG_MAT,
+    grime: SHARED_ZOMBIE_GRIME_MAT,
+    eyeGlow: makeMat(eyeColor, 0.18, 0.1, eyeColor, archetype === 'boss' ? 1.8 : 1.25),
+    mattedHair: SHARED_ZOMBIE_HAIR_MAT,
+  };
+  zombieMatPackCache.set(key, pack);
+  return pack;
 }
 
 const ZOMBIE_CIVILIAN_OUTFITS = [
@@ -1823,27 +1980,13 @@ export function createZombieModel(
 
   const geos = getZombieSharedGeos(c.build, limbScale, hipX);
 
-  const skinMat = makeSkinMat(c.skin, true, shared?.skinNormal);
-  const clothMat = makeClothMat(c.cloth, shared?.fabricNormal, 0.94);
-  const pantsMat = makeClothMat(c.pants, shared?.fabricNormal, 0.92);
-  const bootMat = makeMat('#1a1816', 0.84, 0.08);
-  const armourMat = makeMat(archetype === 'boss' ? '#20242c' : '#2b3542', 0.38, 0.74);
-
-  const zFaceTex = getOrCreateFaceTexture({
-    skinColor: c.skin,
-    gender: 'male',
-    hairColor: '#23201e',
-    isZombie: true,
-    eyeColor: c.eye,
-    zombieTier: archetype,
-  });
-  const headFaceMat = new THREE.MeshPhysicalMaterial({
-    map: zFaceTex,
-    roughness: 0.84,
-    metalness: 0.02,
-    normalMap: shared?.skinNormal || null,
-    normalScale: new THREE.Vector2(0.24, 0.24),
-  });
+  const zMats = getPooledZombieMaterials(archetype, c.skin, c.cloth, c.pants, c.eye, shared);
+  const skinMat = zMats.skin;
+  const clothMat = zMats.cloth;
+  const pantsMat = zMats.pants;
+  const bootMat = zMats.boot;
+  const armourMat = zMats.armour;
+  const headFaceMat = zMats.headFace;
 
   if (shared?.contactShadow) {
     const shadow = new THREE.Mesh(
@@ -1903,8 +2046,8 @@ export function createZombieModel(
   torso.castShadow = true;
   spineGroup.add(torso);
 
-  // Tattered hanging fabric strips & weathered clothing wear (non-graphic realism)
-  const ragMat = makeClothMat('#262422', shared?.fabricNormal, 0.96);
+  // Tattered hanging fabric strips & weathered clothing wear (pooled materials)
+  const ragMat = zMats.rag;
   for (let r = -1; r <= 1; r++) {
     const rag = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.16, 0.012), ragMat);
     rag.position.set(r * 0.095, 0.04, isBrute ? 0.15 : 0.105);
@@ -1914,7 +2057,7 @@ export function createZombieModel(
   }
 
   // Weathered dark stain patches (kept non-graphic)
-  const grimeMat = makeMat('#3a1b1b', 0.9, 0.04);
+  const grimeMat = zMats.grime;
   const chestStain = new THREE.Mesh(new THREE.SphereGeometry(0.095 * limbScale, 8, 6), grimeMat);
   chestStain.scale.set(1.1, 1.3, 0.3);
   chestStain.position.set(0.02, 0.42, isBrute ? 0.185 : 0.115);
@@ -2056,8 +2199,8 @@ export function createZombieModel(
     }
   }
 
-  // Glowing undead pupils legible in darkness & storm fog
-  const eyeGlowMat = makeMat(c.eye, 0.15, 0.1, c.eye, archetype === 'boss' ? 1.8 : 1.25);
+  // Glowing undead pupils
+  const eyeGlowMat = zMats.eyeGlow;
   [-0.038, 0.038].forEach((ex) => {
     const pupil = new THREE.Mesh(
       new THREE.SphereGeometry(archetype === 'boss' ? 0.011 : 0.0085, 6, 6),
@@ -2084,10 +2227,9 @@ export function createZombieModel(
       headGroup.add(visor);
     }
   } else {
-    const mattedMat = makeMat('#1f1d1a', 0.94, 0.02);
     const cap = new THREE.Mesh(
       new THREE.SphereGeometry(0.13, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.45),
-      mattedMat
+      zMats.mattedHair
     );
     cap.scale.set(0.92, 1.12, 1.04);
     cap.position.set(0, 0.21, -0.015);
@@ -2582,16 +2724,7 @@ export function createVehicleModel(type: VehicleType, isSoftwareGl: boolean): Ve
     tl.position.set(lx, s.wheelR + 0.42, -s.l * 0.5 - 0.03);
     root.add(tl);
 
-    if (!isSoftwareGl) {
-      const spot = new THREE.SpotLight(0xfff4d6, 0, 38, Math.PI / 4.8, 0.55, 1.5);
-      spot.position.set(lx, s.wheelR + 0.4, s.l * 0.5 + 0.15);
-      const target = new THREE.Object3D();
-      target.position.set(lx, 0, s.l * 0.5 + 16);
-      root.add(target);
-      spot.target = target;
-      root.add(spot);
-      headlights.push(spot);
-    }
+    // Keep emissive headlight lens glow without spawning 10 expensive global SpotLights in daylight
   });
 
   return {
@@ -2829,37 +2962,42 @@ export function createSurviveBannerModel(bannerTex: THREE.Texture): THREE.Mesh {
   return new THREE.Mesh(new THREE.PlaneGeometry(11.5, 11.5), mat);
 }
 
-// Multi-branch curved trunk & organic layered canopy cluster geometries (for instanced realistic urban trees)
+// Multi-branch curved oak/maple trunk & organic layered canopy cluster geometries with subtle sunlit vertex-color AO
 export function createRealisticTreeGeometries(): {
   trunkGeo: THREE.BufferGeometry;
   foliageGeo: THREE.BufferGeometry;
 } {
-  // Merge curved trunk + 3 organic diverging limbs into a single BufferGeometry for fast instancing
   const trunkParts: THREE.BufferGeometry[] = [];
 
+  // Root-flared natural base transitioning smoothly into curved trunk
+  const rootFlare = new THREE.CylinderGeometry(0.24, 0.44, 0.85, 7);
+  rootFlare.translate(0, 0.42, 0);
+  trunkParts.push(rootFlare);
+
   const mainCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.08, 1.2, 0.04),
-    new THREE.Vector3(-0.04, 2.6, -0.06),
-    new THREE.Vector3(0.02, 3.8, 0.02),
+    new THREE.Vector3(0, 0.2, 0),
+    new THREE.Vector3(0.09, 1.35, 0.05),
+    new THREE.Vector3(-0.05, 2.75, -0.06),
+    new THREE.Vector3(0.03, 4.0, 0.02),
   ]);
-  trunkParts.push(new THREE.TubeGeometry(mainCurve, 8, 0.24, 7, false));
+  trunkParts.push(new THREE.TubeGeometry(mainCurve, 8, 0.22, 7, false));
 
   const limbSpecs: [number, number, number][] = [
-    [1.1, 4.2, 0.65],
-    [-1.05, 4.4, 0.5],
-    [0.15, 4.5, -1.15],
+    [1.22, 4.35, 0.72],
+    [-1.15, 4.5, 0.54],
+    [0.18, 4.65, -1.25],
+    [-0.65, 4.8, -0.82],
   ];
   for (const [lx, ly, lz] of limbSpecs) {
     const c = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 2.3, 0),
-      new THREE.Vector3(lx * 0.55, (2.3 + ly) * 0.5, lz * 0.55),
+      new THREE.Vector3(0, 2.45, 0),
+      new THREE.Vector3(lx * 0.55, (2.45 + ly) * 0.52, lz * 0.55),
       new THREE.Vector3(lx, ly, lz),
     ]);
-    trunkParts.push(new THREE.TubeGeometry(c, 5, 0.11, 6, false));
+    trunkParts.push(new THREE.TubeGeometry(c, 5, 0.1, 6, false));
   }
 
-  const mergeGeos = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+  const mergeGeos = (geos: THREE.BufferGeometry[], bakeCanopyAO = false): THREE.BufferGeometry => {
     const nonIndexed = geos.map((g) => (g.index ? g.toNonIndexed() : g));
     let totalVerts = 0;
     for (const g of nonIndexed) totalVerts += g.attributes.position.count;
@@ -2867,6 +3005,7 @@ export function createRealisticTreeGeometries(): {
     const positions = new Float32Array(totalVerts * 3);
     const normals = new Float32Array(totalVerts * 3);
     const uvs = new Float32Array(totalVerts * 2);
+    const colors = bakeCanopyAO ? new Float32Array(totalVerts * 3) : null;
 
     let vOff = 0;
     for (const g of nonIndexed) {
@@ -2874,9 +3013,12 @@ export function createRealisticTreeGeometries(): {
       const n = g.attributes.normal;
       const u = g.attributes.uv;
       for (let i = 0; i < p.count; i++) {
-        positions[(vOff + i) * 3] = p.getX(i);
-        positions[(vOff + i) * 3 + 1] = p.getY(i);
-        positions[(vOff + i) * 3 + 2] = p.getZ(i);
+        const px = p.getX(i);
+        const py = p.getY(i);
+        const pz = p.getZ(i);
+        positions[(vOff + i) * 3] = px;
+        positions[(vOff + i) * 3 + 1] = py;
+        positions[(vOff + i) * 3 + 2] = pz;
         if (n) {
           normals[(vOff + i) * 3] = n.getX(i);
           normals[(vOff + i) * 3 + 1] = n.getY(i);
@@ -2885,6 +3027,15 @@ export function createRealisticTreeGeometries(): {
         if (u) {
           uvs[(vOff + i) * 2] = u.getX(i);
           uvs[(vOff + i) * 2 + 1] = u.getY(i);
+        }
+        if (colors) {
+          // Sunlit crown top vs cool interior shade (natural volumetric leaf depth!)
+          const hFactor = THREE.MathUtils.clamp((py - 3.3) / 3.0, 0, 1);
+          const radial = Math.min(1, Math.hypot(px, pz) / 2.2);
+          const ao = 0.56 + hFactor * 0.38 + radial * 0.16;
+          colors[(vOff + i) * 3] = Math.min(1.15, ao * (0.92 + hFactor * 0.18));
+          colors[(vOff + i) * 3 + 1] = Math.min(1.18, ao * (1.02 + hFactor * 0.1));
+          colors[(vOff + i) * 3 + 2] = Math.min(1.05, ao * (0.86 + (1 - hFactor) * 0.1));
         }
       }
       vOff += p.count;
@@ -2895,18 +3046,22 @@ export function createRealisticTreeGeometries(): {
     merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    if (colors) {
+      merged.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    }
     return merged;
   };
 
-  // Layered irregular foliage clusters positioned at branch tips (no lollipop sphere)
+  // Layered organic deciduous foliage crown clusters positioned at branch tips
   const foliageParts: THREE.BufferGeometry[] = [];
   const clusters: [number, number, number, number, number][] = [
-    [0, 4.9, 0, 1.55, 1.05],
-    [1.15, 4.35, 0.7, 1.25, 0.92],
-    [-1.1, 4.5, 0.55, 1.3, 0.95],
-    [0.2, 4.65, -1.2, 1.28, 0.92],
-    [-0.45, 5.45, -0.3, 1.1, 0.85],
-    [0.65, 5.2, -0.5, 1.05, 0.82],
+    [0, 5.15, 0, 1.68, 1.15],
+    [1.25, 4.45, 0.74, 1.32, 0.98],
+    [-1.18, 4.6, 0.56, 1.36, 0.98],
+    [0.2, 4.78, -1.28, 1.35, 0.96],
+    [-0.65, 5.05, -0.78, 1.24, 0.92],
+    [0.72, 5.45, -0.45, 1.15, 0.88],
+    [-0.3, 5.85, 0.22, 1.12, 0.84],
   ];
   for (const [cx, cy, cz, rx, ry] of clusters) {
     const cGeo = new THREE.IcosahedronGeometry(rx, 1);
@@ -2915,7 +3070,7 @@ export function createRealisticTreeGeometries(): {
       const vx = pos.getX(i);
       const vy = pos.getY(i);
       const vz = pos.getZ(i);
-      const jitter = 0.84 + Math.abs(Math.sin(vx * 4.3 + vz * 3.7 + cy)) * 0.28;
+      const jitter = 0.82 + Math.abs(Math.sin(vx * 4.3 + vz * 3.7 + cy)) * 0.3;
       pos.setXYZ(i, vx * jitter + cx, vy * (ry / rx) * jitter + cy, vz * jitter + cz);
     }
     cGeo.computeVertexNormals();
@@ -2923,9 +3078,110 @@ export function createRealisticTreeGeometries(): {
   }
 
   return {
-    trunkGeo: mergeGeos(trunkParts),
-    foliageGeo: mergeGeos(foliageParts),
+    trunkGeo: mergeGeos(trunkParts, false),
+    foliageGeo: mergeGeos(foliageParts, true),
   };
+}
+
+// Tall evergreen pine / conifer geometries for lush natural woodland perimeters (single instanced draw pair)
+export function createPineTreeGeometries(): {
+  trunkGeo: THREE.BufferGeometry;
+  foliageGeo: THREE.BufferGeometry;
+} {
+  const trunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 6.2, 7);
+  trunkGeo.translate(0, 3.1, 0);
+
+  const tiers: [number, number, number][] = [
+    [2.4, 2.35, 2.45],
+    [3.8, 1.98, 2.2],
+    [5.1, 1.58, 1.95],
+    [6.3, 1.16, 1.75],
+    [7.4, 0.72, 1.45],
+  ];
+  const parts: THREE.BufferGeometry[] = [];
+  for (const [cy, rad, h] of tiers) {
+    const cone = new THREE.ConeGeometry(rad, h, 8, 1);
+    const pos = cone.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const droop = vy < 0 ? Math.sin(Math.atan2(vz, vx) * 4) * 0.14 : 0;
+      pos.setXYZ(i, vx * (1 + droop * 0.35), vy + cy + droop, vz * (1 + droop * 0.35));
+    }
+    cone.computeVertexNormals();
+    parts.push(cone.toNonIndexed());
+  }
+  const foliageGeo = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return { trunkGeo, foliageGeo };
+}
+
+// Multi-lobe organic leafy shrub/bush geometry for natural roadside & park undergrowth
+export function createNaturalBushGeometry(): THREE.BufferGeometry {
+  const lobes: [number, number, number, number][] = [
+    [0, 0.42, 0, 0.62],
+    [0.44, 0.34, 0.24, 0.46],
+    [-0.42, 0.36, -0.2, 0.48],
+    [0.12, 0.35, -0.42, 0.44],
+  ];
+  const parts: THREE.BufferGeometry[] = [];
+  for (const [lx, ly, lz, lr] of lobes) {
+    const g = new THREE.IcosahedronGeometry(lr, 1);
+    const pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const j = 0.85 + Math.abs(Math.sin(vx * 6 + vz * 5 + ly)) * 0.24;
+      pos.setXYZ(i, vx * j + lx, Math.max(0.02, vy * 0.78 * j + ly), vz * j + lz);
+    }
+    g.computeVertexNormals();
+    parts.push(g.toNonIndexed());
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
+}
+
+// Grounded weathered natural granite boulder geometry (flat seated underside, faceted organic edges)
+export function createNaturalRockGeometry(): THREE.BufferGeometry {
+  const g = new THREE.DodecahedronGeometry(1.0, 1);
+  const pos = g.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const n = 0.78 + 0.3 * Math.sin(x * 3.1 + y * 2.4) * Math.cos(z * 2.9 - x * 1.7);
+    x *= 1.15 * n;
+    z *= 0.96 * n;
+    y = y < -0.15 ? -0.12 : y * 0.72 * n;
+    pos.setXYZ(i, x, y + 0.12, z);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+// Ultra-light crossed wild grass tuft geometry (18 triangles per tuft -> 350+ tufts in 1 GPU draw call!)
+export function createWildGrassGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let b = 0; b < 3; b++) {
+    const blade = new THREE.PlaneGeometry(0.46, 0.56, 1, 2);
+    const pos = blade.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i) + 0.28; // pivot at ground y = 0
+      const taper = 1 - (y / 0.56) * 0.75;
+      const bend = (y / 0.56) * (y / 0.56) * 0.14;
+      pos.setXYZ(i, x * taper, y, bend);
+    }
+    blade.rotateY((b / 3) * Math.PI);
+    blade.computeVertexNormals();
+    parts.push(blade.toNonIndexed());
+  }
+  const merged = mergeGeometries(parts, false);
+  parts.forEach((p) => p.dispose());
+  return merged;
 }
 
 // Detailed Abandoned Weathered City Transit Bus (matching visual reference left flank)

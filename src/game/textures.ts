@@ -83,20 +83,71 @@ export interface FaceTextureOptions {
 
 const faceTextureCache = new Map<string, THREE.CanvasTexture>();
 const limbSkinTextureCache = new Map<string, THREE.CanvasTexture>();
+let sharedFaceRoughnessTex: THREE.CanvasTexture | null = null;
+
+/**
+ * Generates a linear facial dermal roughness map simulating realistic human T-zone oiliness
+ * (forehead, nose bridge, lips & upper cheeks catch softer specular daylight; outer cheeks/jaw stay matte).
+ */
+export function getOrCreateFaceRoughnessTexture(): THREE.CanvasTexture {
+  if (sharedFaceRoughnessTex) return sharedFaceRoughnessTex;
+  const w = 512;
+  const h = 256;
+  const [c, ctx] = makeCanvas(w, h);
+
+  // Matte dermal base (~0.62 roughness -> rgb 158)
+  ctx.fillStyle = 'rgb(160,160,160)';
+  ctx.fillRect(0, 0, w, h);
+
+  const cx = w * 0.5;
+  const paintGlossZone = (x: number, y: number, rx: number, ry: number, value: number, alpha: number) => {
+    const g = ctx.createRadialGradient(x, y, 2, x, y, Math.max(rx, ry));
+    g.addColorStop(0, `rgba(${value},${value},${value},${alpha})`);
+    g.addColorStop(1, `rgba(${value},${value},${value},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  };
+
+  // Forehead soft sheen
+  paintGlossZone(cx, h * 0.32, 48, 22, 110, 0.72);
+  // Nose bridge & tip natural sebum highlight
+  paintGlossZone(cx, h * 0.51, 13, 30, 92, 0.85);
+  // Cheekbone highlights
+  paintGlossZone(cx - 34, h * 0.55, 22, 15, 116, 0.65);
+  paintGlossZone(cx + 34, h * 0.55, 22, 15, 116, 0.65);
+  // Wet cornea / eyelid area
+  paintGlossZone(cx - 26, h * 0.455, 13, 8, 56, 0.85);
+  paintGlossZone(cx + 26, h * 0.455, 13, 8, 56, 0.85);
+  // Natural lip moisture sheen
+  paintGlossZone(cx, h * 0.695, 19, 8, 76, 0.9);
+  // Chin subtle highlight
+  paintGlossZone(cx, h * 0.80, 14, 9, 118, 0.55);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  sharedFaceRoughnessTex = tex;
+  return tex;
+}
 
 /**
  * Generates an organic subtle skin albedo map for bare neck/arms/hands/legs so skin never looks flat or plastic.
  */
 export function getOrCreateSkinTexture(skinColor: string, isZombie = false): THREE.CanvasTexture {
-  const key = `${skinColor}_${isZombie ? 'z' : 'h'}`;
+  const key = `v3_${skinColor}_${isZombie ? 'z' : 'h'}`;
   const cached = limbSkinTextureCache.get(key);
   if (cached) return cached;
 
   const size = 256;
   const [c, ctx] = makeCanvas(size, size);
-  const warmSubsurface = mixHex(skinColor, isZombie ? '#3c4538' : '#b84b3a', isZombie ? 0.16 : 0.12);
-  const coolShadow = shadeHex(skinColor, isZombie ? 0.72 : 0.86);
-  const hiTone = mixHex(skinColor, '#fff2e6', isZombie ? 0.04 : 0.11);
+  const warmSubsurface = mixHex(skinColor, isZombie ? '#3c4538' : '#c65845', isZombie ? 0.16 : 0.16);
+  const warmOchre = mixHex(skinColor, isZombie ? '#4f543a' : '#d6a468', isZombie ? 0.1 : 0.08);
+  const coolShadow = shadeHex(skinColor, isZombie ? 0.72 : 0.88);
+  const hiTone = mixHex(skinColor, '#fff4ea', isZombie ? 0.04 : 0.12);
 
   ctx.fillStyle = skinColor;
   ctx.fillRect(0, 0, size, size);
@@ -110,16 +161,16 @@ export function getOrCreateSkinTexture(skinColor: string, isZombie = false): THR
     return seed / 4294967296;
   };
 
-  // Soft organic subsurface hemoglobin blotches & tonal variation
-  for (let i = 0; i < 48; i++) {
+  // Soft organic subsurface hemoglobin blotches & warm/cool dermal mottling
+  for (let i = 0; i < 64; i++) {
     const px = rand() * size;
     const py = rand() * size;
-    const rad = 18 + rand() * 44;
+    const rad = 16 + rand() * 44;
     const g = ctx.createRadialGradient(px, py, 2, px, py, rad);
-    const tint = i % 3 === 0 ? warmSubsurface : i % 3 === 1 ? coolShadow : hiTone;
+    const tint = i % 4 === 0 ? warmSubsurface : i % 4 === 1 ? coolShadow : i % 4 === 2 ? warmOchre : hiTone;
     g.addColorStop(0, tint);
     g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = isZombie ? 0.16 : 0.085;
+    ctx.globalAlpha = isZombie ? 0.16 : 0.09;
     ctx.fillStyle = g;
     ctx.beginPath();
     ctx.arc(px, py, rad, 0, Math.PI * 2);
@@ -127,12 +178,12 @@ export function getOrCreateSkinTexture(skinColor: string, isZombie = false): THR
   }
 
   // Fine natural skin pores & faint freckles
-  const speckCount = isZombie ? 1200 : 650;
+  const speckCount = isZombie ? 1000 : 760;
   for (let i = 0; i < speckCount; i++) {
     const sx = rand() * size;
     const sy = rand() * size;
-    ctx.globalAlpha = isZombie ? 0.12 : 0.042;
-    ctx.fillStyle = i % 2 === 0 ? shadeHex(skinColor, 0.72) : hiTone;
+    ctx.globalAlpha = isZombie ? 0.11 : 0.04;
+    ctx.fillStyle = i % 2 === 0 ? shadeHex(skinColor, 0.74) : hiTone;
     ctx.fillRect(sx, sy, 1.5, 1.5);
   }
   ctx.globalAlpha = 1;
@@ -151,7 +202,7 @@ export function getOrCreateSkinTexture(skinColor: string, isZombie = false): THR
  * rotated by -PI/2 on Y (so UV center u=0.5 aligns directly with +Z front face).
  */
 export function getOrCreateFaceTexture(opts: FaceTextureOptions): THREE.CanvasTexture {
-  const key = `v2_${opts.characterId || ''}_${opts.skinColor}_${opts.gender}_${opts.hairColor}_${Boolean(opts.isZombie)}_${opts.eyeColor || ''}_${opts.facialHair || 'none'}_${Boolean(opts.ageLines)}_${opts.faceShape || ''}_${opts.zombieTier || ''}`;
+  const key = `v3_${opts.characterId || ''}_${opts.skinColor}_${opts.gender}_${opts.hairColor}_${Boolean(opts.isZombie)}_${opts.eyeColor || ''}_${opts.facialHair || 'none'}_${Boolean(opts.ageLines)}_${opts.faceShape || ''}_${opts.zombieTier || ''}`;
   const cached = faceTextureCache.get(key);
   if (cached) return cached;
 
@@ -162,8 +213,10 @@ export function getOrCreateFaceTexture(opts: FaceTextureOptions): THREE.CanvasTe
   const baseSkin = opts.skinColor;
   const shadowSkin = shadeHex(baseSkin, opts.isZombie ? 0.44 : 0.72);
   const midShadow = shadeHex(baseSkin, opts.isZombie ? 0.62 : 0.85);
-  const warmBlush = mixHex(baseSkin, opts.isZombie ? '#4b2d2c' : '#b84a3d', opts.isZombie ? 0.25 : 0.22);
-  const highlightSkin = mixHex(baseSkin, '#fff3e8', opts.isZombie ? 0.05 : 0.18);
+  const warmBlush = mixHex(baseSkin, opts.isZombie ? '#4b2d2c' : '#c44d3e', opts.isZombie ? 0.25 : 0.26);
+  const goldenZone = mixHex(baseSkin, '#d9aa6c', 0.14);
+  const coolJawZone = mixHex(baseSkin, '#5a6370', opts.gender === 'male' ? 0.12 : 0.06);
+  const highlightSkin = mixHex(baseSkin, '#fff5ec', opts.isZombie ? 0.05 : 0.2);
 
   ctx.fillStyle = baseSkin;
   ctx.fillRect(0, 0, w, h);
@@ -217,11 +270,43 @@ export function getOrCreateFaceTexture(opts: FaceTextureOptions): THREE.CanvasTe
   const eyeY = opts.faceShape === 'youthful' ? h * 0.464 : h * 0.452;
   const eyeOffsetX = opts.faceShape === 'broad' ? 56 : opts.faceShape === 'youthful' ? 49 : 52;
 
+  // Classic portrait 3-zone human skin color theory (golden forehead -> warm rosy mid-face -> cooler jaw undertone)
+  if (!opts.isZombie) {
+    const fZone = ctx.createRadialGradient(cx, h * 0.31, 14, cx, h * 0.31, 130);
+    fZone.addColorStop(0, goldenZone);
+    fZone.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.24;
+    ctx.fillStyle = fZone;
+    ctx.beginPath();
+    ctx.ellipse(cx, h * 0.31, 135, 58, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle rosy capillary glow across nose tip & mid-face bridge
+    const noseGlow = ctx.createRadialGradient(cx, h * 0.56, 6, cx, h * 0.56, 48);
+    noseGlow.addColorStop(0, warmBlush);
+    noseGlow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.28;
+    ctx.fillStyle = noseGlow;
+    ctx.beginPath();
+    ctx.ellipse(cx, h * 0.56, 46, 30, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cooler subtle lower-jaw / chin undertone
+    const jZone = ctx.createRadialGradient(cx, h * 0.79, 12, cx, h * 0.79, 118);
+    jZone.addColorStop(0, coolJawZone);
+    jZone.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = opts.gender === 'male' ? 0.2 : 0.1;
+    ctx.fillStyle = jZone;
+    ctx.beginPath();
+    ctx.ellipse(cx, h * 0.79, 110, 56, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Forehead, nose-bridge & cheekbone soft light + warm dermal flush
   const browLight = ctx.createRadialGradient(cx, h * 0.34, 8, cx, h * 0.34, 88);
   browLight.addColorStop(0, highlightSkin);
   browLight.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.globalAlpha = opts.isZombie ? 0.14 : 0.32;
+  ctx.globalAlpha = opts.isZombie ? 0.14 : 0.34;
   ctx.fillStyle = browLight;
   ctx.beginPath();
   ctx.ellipse(cx, h * 0.34, 92, 42, 0, 0, Math.PI * 2);
@@ -235,23 +320,35 @@ export function getOrCreateFaceTexture(opts: FaceTextureOptions): THREE.CanvasTe
       opts.isZombie
         ? '#352b2a'
         : opts.gender === 'female'
-          ? mixHex(warmBlush, '#c0605e', 0.28)
+          ? mixHex(warmBlush, '#c45b5a', 0.3)
           : warmBlush
     );
     cheek.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = opts.isZombie ? 0.28 : 0.36;
+    ctx.globalAlpha = opts.isZombie ? 0.28 : 0.38;
     ctx.fillStyle = cheek;
     ctx.beginPath();
     ctx.ellipse(cx + ox, h * 0.565, 56, 40, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    // Subtle upper cheekbone daylight catch
+    if (!opts.isZombie) {
+      const zHi = ctx.createRadialGradient(cx + ox * 0.96, h * 0.52, 4, cx + ox * 0.96, h * 0.52, 34);
+      zHi.addColorStop(0, highlightSkin);
+      zHi.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.24;
+      ctx.fillStyle = zHi;
+      ctx.beginPath();
+      ctx.ellipse(cx + ox * 0.96, h * 0.52, 34, 18, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
   });
 
-  // Subtle natural temple & sub-jaw contour shadows
+  // Subtle natural temple, hollow cheek & sub-jaw contour shadows
   [-132, 132].forEach((tx) => {
     const temple = ctx.createRadialGradient(cx + tx, h * 0.48, 8, cx + tx, h * 0.48, 74);
     temple.addColorStop(0, shadowSkin);
     temple.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.globalAlpha = 0.22;
+    ctx.globalAlpha = 0.24;
     ctx.fillStyle = temple;
     ctx.beginPath();
     ctx.ellipse(cx + tx, h * 0.48, 60, 88, 0, 0, Math.PI * 2);
@@ -911,6 +1008,9 @@ export interface ProceduralTextures {
   skinNormal: THREE.CanvasTexture;
   bark: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
+  foliageLeaf: THREE.CanvasTexture;
+  rock: THREE.CanvasTexture;
+  rockNormal: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   bloodMoon: THREE.CanvasTexture;
   sunsetSky: THREE.CanvasTexture;
@@ -1034,39 +1134,47 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const asphaltNormal = finalize(heightCanvasToNormalCanvas(ahc, 2.6), 1, 1, false);
   const asphaltRoughness = finalize(arc, 1, 1, false);
 
-  // 2. Overgrown Urban Earth, Moss & Cracked Concrete Terrain (Albedo + Normal)
+  // 2. Natural Sunlit Meadow Grass, Mossy Earth & Wild Trail Terrain (Albedo + Normal)
   const [tc, tctx] = makeCanvas(512, 512);
   const [thc, thctx] = makeCanvas(512, 512);
-  tctx.fillStyle = '#252a22';
+  tctx.fillStyle = '#475c35';
   tctx.fillRect(0, 0, 512, 512);
   thctx.fillStyle = '#7c7c7c';
   thctx.fillRect(0, 0, 512, 512);
 
-  for (let p = 0; p < 55; p++) {
+  // Soft overlapping natural meadow turf, sunlit clover & rich loam earth patches
+  for (let p = 0; p < 78; p++) {
     const px = Math.random() * 512;
     const py = Math.random() * 512;
-    const rad = 16 + Math.random() * 48;
-    const isMoss = p % 3 === 0;
-    const g = tctx.createRadialGradient(px, py, 2, px, py, rad);
-    g.addColorStop(0, isMoss ? 'rgba(42, 58, 34, 0.55)' : 'rgba(56, 48, 38, 0.45)');
+    const rad = 22 + Math.random() * 58;
+    const mode = p % 4;
+    const g = tctx.createRadialGradient(px, py, 4, px, py, rad);
+    if (mode === 0) g.addColorStop(0, 'rgba(84, 114, 52, 0.56)');
+    else if (mode === 1) g.addColorStop(0, 'rgba(56, 78, 40, 0.52)');
+    else if (mode === 2) g.addColorStop(0, 'rgba(104, 96, 62, 0.36)');
+    else g.addColorStop(0, 'rgba(72, 62, 46, 0.4)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     tctx.fillStyle = g;
     tctx.beginPath();
     tctx.arc(px, py, rad, 0, Math.PI * 2);
     tctx.fill();
   }
-  for (let i = 0; i < 8500; i++) {
+  // Fine grass blade strokes & sunlit soil grain
+  for (let i = 0; i < 6500; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
-    const gVal = 36 + Math.floor(Math.random() * 32);
-    tctx.fillStyle = `rgb(${gVal - 2 + Math.floor(Math.random() * 10)},${gVal + 2},${gVal - 10 + Math.floor(Math.random() * 8)})`;
-    tctx.fillRect(x, y, 3, 3);
-    const hv = 80 + Math.floor(Math.random() * 96);
+    const gBase = 62 + Math.floor(Math.random() * 44);
+    const isDry = i % 9 === 0;
+    tctx.fillStyle = isDry
+      ? `rgb(${gBase + 26},${gBase + 16},${gBase - 16})`
+      : `rgb(${gBase - 8 + Math.floor(Math.random() * 14)},${gBase + 18},${gBase - 22 + Math.floor(Math.random() * 10)})`;
+    tctx.fillRect(x, y, 2, 4);
+    const hv = 88 + Math.floor(Math.random() * 88);
     thctx.fillStyle = `rgb(${hv},${hv},${hv})`;
-    thctx.fillRect(x, y, 3, 3);
+    thctx.fillRect(x, y, 2, 3);
   }
-  const terrain = finalize(tc, 46, 46, true);
-  const terrainNormal = finalize(heightCanvasToNormalCanvas(thc, 2.2), 46, 46, false);
+  const terrain = finalize(tc, 44, 44, true);
+  const terrainNormal = finalize(heightCanvasToNormalCanvas(thc, 1.9), 44, 44, false);
 
   // 3. Weathered Abandoned Concrete & Recessed Glass Facade (Albedo + Normal + Roughness)
   const [fc, fctx] = makeCanvas(512, 512);
@@ -1319,26 +1427,83 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const skinNormal = finalize(heightCanvasToNormalCanvas(snhc, 0.48), 5, 5, false);
 
-  // 8. Furrowed Tree Bark (Albedo + Normal)
+  // 8. Natural Furrowed Oak & Pine Tree Bark with Moss Accents (Albedo + Normal)
   const [bkc, bkctx] = makeCanvas(256, 256);
   const [bkhc, bkhctx] = makeCanvas(256, 256);
-  bkctx.fillStyle = '#332820';
+  bkctx.fillStyle = '#4a3b2e';
   bkctx.fillRect(0, 0, 256, 256);
   bkhctx.fillStyle = '#707070';
   bkhctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 220; i++) {
+  for (let i = 0; i < 240; i++) {
     const bx = Math.random() * 256;
     const by = Math.random() * 256;
     const bw = 3 + Math.random() * 6;
-    const bh = 30 + Math.random() * 90;
+    const bh = 28 + Math.random() * 92;
     const dark = i % 2 === 0;
-    bkctx.fillStyle = dark ? '#1f1813' : '#4a3b30';
+    bkctx.fillStyle = dark ? '#2d2219' : '#63503f';
     bkctx.fillRect(bx, by, bw, bh);
     bkhctx.fillStyle = dark ? '#262626' : '#d6d6d6';
     bkhctx.fillRect(bx, by, bw, bh);
   }
+  // Subtle natural bark moss lichen patches
+  for (let m = 0; m < 18; m++) {
+    bkctx.fillStyle = 'rgba(72, 98, 52, 0.34)';
+    bkctx.beginPath();
+    bkctx.ellipse(Math.random() * 256, Math.random() * 256, 6 + Math.random() * 12, 10 + Math.random() * 18, 0, 0, Math.PI * 2);
+    bkctx.fill();
+  }
   const bark = finalize(bkc, 2, 2, true);
   const barkNormal = finalize(heightCanvasToNormalCanvas(bkhc, 2.8), 2, 2, false);
+
+  // 8b. Sun-Dappled Organic Leafy Foliage Canopy Texture
+  const [flc, flctx] = makeCanvas(256, 256);
+  flctx.fillStyle = '#4e6f3a';
+  flctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 520; i++) {
+    const lx = Math.random() * 256;
+    const ly = Math.random() * 256;
+    const rx = 5 + Math.random() * 9;
+    const ry = 3 + Math.random() * 6;
+    const ang = Math.random() * Math.PI;
+    const tone = i % 4;
+    flctx.fillStyle =
+      tone === 0
+        ? 'rgba(122, 158, 74, 0.72)'
+        : tone === 1
+          ? 'rgba(76, 112, 52, 0.75)'
+          : tone === 2
+            ? 'rgba(46, 74, 34, 0.68)'
+            : 'rgba(148, 174, 84, 0.48)';
+    flctx.beginPath();
+    flctx.ellipse(lx, ly, rx, ry, ang, 0, Math.PI * 2);
+    flctx.fill();
+  }
+  const foliageLeaf = finalize(flc, 2, 2, true);
+
+  // 8c. Weathered Natural Granite & Moss Boulder Texture (Albedo + Normal)
+  const [rkc, rkctx] = makeCanvas(256, 256);
+  const [rkhc, rkhctx] = makeCanvas(256, 256);
+  rkctx.fillStyle = '#6c706a';
+  rkctx.fillRect(0, 0, 256, 256);
+  rkhctx.fillStyle = '#808080';
+  rkhctx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 260; i++) {
+    const rx = Math.random() * 256;
+    const ry = Math.random() * 256;
+    const rad = 8 + Math.random() * 24;
+    const v = 86 + Math.floor(Math.random() * 54);
+    rkctx.fillStyle = i % 7 === 0 ? 'rgba(78, 102, 54, 0.36)' : `rgba(${v},${v + 2},${v - 2},0.35)`;
+    rkctx.beginPath();
+    rkctx.arc(rx, ry, rad, 0, Math.PI * 2);
+    rkctx.fill();
+    const hv = 60 + Math.floor(Math.random() * 135);
+    rkhctx.fillStyle = `rgba(${hv},${hv},${hv},0.4)`;
+    rkhctx.beginPath();
+    rkhctx.arc(rx, ry, rad * 0.8, 0, Math.PI * 2);
+    rkhctx.fill();
+  }
+  const rock = finalize(rkc, 2, 2, true);
+  const rockNormal = finalize(heightCanvasToNormalCanvas(rkhc, 2.4), 2, 2, false);
 
   // 9. Soft Radial Contact Shadow
   const [sc, sctx] = makeCanvas(128, 128);
@@ -1437,43 +1602,42 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   surviveBanner.wrapS = THREE.ClampToEdgeWrapping;
   surviveBanner.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 13. Cinematic Golden-Hour Sunset Sky Dome Panorama
+  // 13. Natural Clear Daylight Sky Dome Panorama (cerulean zenith, sunlit cumulus clouds & warm horizon)
   const [skyC, skyCtx] = makeCanvas(1024, 512);
   const skyGrad = skyCtx.createLinearGradient(0, 0, 0, 512);
-  skyGrad.addColorStop(0.0, '#1e2c42');
-  skyGrad.addColorStop(0.22, '#3a4960');
-  skyGrad.addColorStop(0.38, '#7a5955');
-  skyGrad.addColorStop(0.49, '#d97b38');
-  skyGrad.addColorStop(0.54, '#f8b95c');
-  skyGrad.addColorStop(0.58, '#c97136');
-  skyGrad.addColorStop(0.72, '#3c2d27');
-  skyGrad.addColorStop(1.0, '#161414');
+  skyGrad.addColorStop(0.0, '#2a66ac');
+  skyGrad.addColorStop(0.2, '#4f8ec9');
+  skyGrad.addColorStop(0.38, '#87bce2');
+  skyGrad.addColorStop(0.49, '#c7e2f2');
+  skyGrad.addColorStop(0.54, '#e6f0f5');
+  skyGrad.addColorStop(0.6, '#b8cfcc');
+  skyGrad.addColorStop(0.75, '#6d826c');
+  skyGrad.addColorStop(1.0, '#3d4d3a');
   skyCtx.fillStyle = skyGrad;
   skyCtx.fillRect(0, 0, 1024, 512);
 
-  // Glowing golden sunset sun disc + wide atmospheric bloom on horizon
-  const sunGlow = skyCtx.createRadialGradient(512, 268, 8, 512, 268, 220);
-  sunGlow.addColorStop(0, 'rgba(255, 250, 225, 0.98)');
-  sunGlow.addColorStop(0.14, 'rgba(255, 206, 118, 0.85)');
-  sunGlow.addColorStop(0.45, 'rgba(235, 130, 55, 0.42)');
-  sunGlow.addColorStop(1, 'rgba(235, 130, 55, 0)');
+  // Natural bright sun disc + soft Rayleigh atmospheric halo high in the sky
+  const sunGlow = skyCtx.createRadialGradient(512, 165, 10, 512, 165, 195);
+  sunGlow.addColorStop(0, 'rgba(255, 253, 240, 1.0)');
+  sunGlow.addColorStop(0.14, 'rgba(255, 245, 212, 0.85)');
+  sunGlow.addColorStop(0.42, 'rgba(255, 232, 185, 0.34)');
+  sunGlow.addColorStop(1, 'rgba(255, 232, 185, 0)');
   skyCtx.fillStyle = sunGlow;
-  skyCtx.fillRect(240, 60, 544, 340);
+  skyCtx.fillRect(280, 0, 464, 360);
 
-  // Dramatic golden-lit storm clouds sweeping across upper sky
-  for (let i = 0; i < 65; i++) {
+  // Layered soft sunlit cumulus clouds across the natural sky
+  for (let i = 0; i < 62; i++) {
     const cx = Math.random() * 1024;
-    const cy = 70 + Math.random() * 185;
-    const rx = 45 + Math.random() * 110;
-    const ry = 10 + Math.random() * 24;
-    const distFromSun = Math.abs(cx - 512) / 512;
+    const cy = 85 + Math.random() * 155;
+    const rx = 42 + Math.random() * 95;
+    const ry = 10 + Math.random() * 20;
     const cGrad = skyCtx.createLinearGradient(cx, cy - ry, cx, cy + ry);
-    cGrad.addColorStop(0, `rgba(36, 44, 58, ${0.42 + distFromSun * 0.2})`);
-    cGrad.addColorStop(0.65, `rgba(92, 66, 62, 0.36)`);
-    cGrad.addColorStop(1, `rgba(252, 178, 92, ${0.55 - distFromSun * 0.25})`);
+    cGrad.addColorStop(0, 'rgba(255, 254, 250, 0.72)');
+    cGrad.addColorStop(0.58, 'rgba(235, 244, 252, 0.48)');
+    cGrad.addColorStop(1, 'rgba(155, 178, 202, 0.34)');
     skyCtx.fillStyle = cGrad;
     skyCtx.beginPath();
-    skyCtx.ellipse(cx, cy, rx, ry, (Math.random() - 0.5) * 0.14, 0, Math.PI * 2);
+    skyCtx.ellipse(cx, cy, rx, ry, (Math.random() - 0.5) * 0.08, 0, Math.PI * 2);
     skyCtx.fill();
   }
   const sunsetSky = finalize(skyC, 1, 1, true);
@@ -1597,6 +1761,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     skinNormal,
     bark,
     barkNormal,
+    foliageLeaf,
+    rock,
+    rockNormal,
     contactShadow,
     bloodMoon,
     sunsetSky,
@@ -1611,6 +1778,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       faceTextureCache.clear();
       limbSkinTextureCache.forEach((t) => t.dispose());
       limbSkinTextureCache.clear();
+      if (sharedFaceRoughnessTex) {
+        sharedFaceRoughnessTex.dispose();
+        sharedFaceRoughnessTex = null;
+      }
     },
   };
 }

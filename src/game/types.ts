@@ -619,7 +619,8 @@ export interface GameSettings {
   pushToTalk: boolean;
   voiceChannel: 'proximity' | 'team';
   weatherMode: 'dynamic' | 'clear' | 'fog' | 'rain' | 'storm';
-  timeOfDayMode: 'dynamic' | 'morning' | 'noon' | 'sunset' | 'night';
+  timeOfDayMode: 'dynamic' | 'morning' | 'noon' | 'sunset';
+  cleanScreenMode: boolean;
 }
 
 export interface RemotePlayerState {

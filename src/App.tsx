@@ -175,6 +175,7 @@ function loadSettings(): GameSettings {
     voiceChannel: 'proximity',
     weatherMode: 'dynamic',
     timeOfDayMode: 'dynamic',
+    cleanScreenMode: true,
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -188,9 +189,14 @@ function loadSettings(): GameSettings {
         mergedKeys.weaponWheel = 'KeyT';
         mergedKeys.grenade = 'KeyG';
       }
+      const loadedTimeMode =
+        (parsed.timeOfDayMode as string) === 'night'
+          ? 'noon'
+          : parsed.timeOfDayMode || defaults.timeOfDayMode;
       return {
         ...defaults,
         ...parsed,
+        timeOfDayMode: loadedTimeMode,
         sfxVolume: Math.max(0.25, parsed.sfxVolume ?? defaults.sfxVolume),
         musicVolume: Math.max(0.2, parsed.musicVolume ?? defaults.musicVolume),
         dialogueVolume: Math.max(0.55, parsed.dialogueVolume ?? defaults.dialogueVolume),
@@ -231,7 +237,7 @@ const DEFAULT_HUD: EngineHudSnapshot = {
   comboCount: 0,
   comboTimer: 0,
   airdropActive: false,
-  timeOfDay: 15.5,
+  timeOfDay: 11.5,
   dayCount: 1,
   weather: 'clear',
   districtName: 'Outpost Haven (Shelter)',
@@ -838,7 +844,19 @@ export default function App() {
       },
     });
     mpRef.current = client;
+    const handleWentOffline = () => {
+      if (client.roomCode) {
+        client.disconnect();
+        setMpRoomCode(null);
+        setRemotePlayers([]);
+        engineRef.current?.setMultiplayerSession(false, null);
+        engineRef.current?.syncRemotePlayers([]);
+        setMpError('Connection lost — switched to Offline Solo Mode.');
+      }
+    };
+    window.addEventListener('offline', handleWentOffline);
     return () => {
+      window.removeEventListener('offline', handleWentOffline);
       client.disconnect();
     };
   }, [addItemToInventory, showToast]);
@@ -1118,8 +1136,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Toast Notification Banner */}
-      {toast && (
+      {/* Toast Notification Banner (Suppressed during active gameplay for a clear screen) */}
+      {toast && screen !== 'playing' && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-[#0e1318]/95 border border-amber-500/60 text-xs font-medium text-white rounded-md shadow-lg pointer-events-none">
           {toast}
         </div>
@@ -1284,6 +1302,8 @@ export default function App() {
           tiltSensitivity={settings.tiltSensitivity}
           weaponWheelOpen={weaponWheelOpen}
           dialogue={dialogue}
+          cleanScreenMode={settings.cleanScreenMode}
+          onToggleCleanScreen={() => setSettings(s => ({ ...s, cleanScreenMode: !s.cleanScreenMode }))}
           multiplayerRoomCode={mpRoomCode}
           voiceActive={voiceActive}
           voiceMuted={voiceMuted}
@@ -1574,6 +1594,11 @@ export default function App() {
           voiceError={voiceError}
           roomError={mpError}
           onCreateRoom={(username, roomName, isPublic) => {
+            if (!navigator.onLine) {
+              setMpError('Internet connection required for Multiplayer. Solo & Story Mode work offline.');
+              return;
+            }
+            setMpError(null);
             mpRef.current
               ?.createRoom({
                 username,
@@ -1590,6 +1615,11 @@ export default function App() {
               .catch((e) => setMpError(String(e.message || e)));
           }}
           onJoinRoom={(username, code) => {
+            if (!navigator.onLine) {
+              setMpError('Internet connection required for Multiplayer. Solo & Story Mode work offline.');
+              return;
+            }
+            setMpError(null);
             mpRef.current
               ?.joinRoom({
                 code,

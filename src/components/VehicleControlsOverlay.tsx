@@ -4,13 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
-  Fuel,
   LogOut,
-  Skull,
   Smartphone,
-  Users,
   Volume2,
-  Wrench,
 } from 'lucide-react';
 import {
   DrivingControlMode,
@@ -193,128 +189,73 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none">
-      {/* Top-Center Automotive Telemetry Cluster & Quick Mode Switcher */}
-      <div className="fixed top-14 left-1/2 -translate-x-1/2 pointer-events-auto flex flex-col items-center gap-2 max-w-[94vw]">
-        <div className="bg-[#0b1016]/92 border border-amber-500/40 rounded-lg px-4 py-2 flex flex-wrap items-center justify-center gap-4 text-xs">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded bg-amber-500/20 border border-amber-400/60 flex items-center justify-center font-display text-lg font-bold text-amber-300">
+      {/* Slim Top-Center Driving Bar (Leaves road view completely wide open) */}
+      <div className="fixed top-2 left-1/2 -translate-x-1/2 pointer-events-auto flex flex-col items-center gap-1 max-w-[92vw]">
+        <div className="bg-[#0b1016]/85 border border-amber-500/35 rounded-md px-3 py-1 flex items-center gap-3 text-xs">
+          <div className="flex items-center gap-2">
+            <div className="w-6 h-6 rounded bg-amber-500/20 border border-amber-400/60 flex items-center justify-center font-display text-sm font-bold text-amber-300">
               {vehicle.gear}
             </div>
-            <div>
-              <div className="font-display text-lg font-bold text-white leading-none font-mono-nums">
-                {vehicle.speedKmh} <span className="text-[10px] text-slate-400 font-sans">KM/H</span>
-              </div>
-              <div className="text-[10px] text-slate-400 truncate max-w-[140px]">
-                {vehicle.name}
-              </div>
+            <div className="font-display text-base font-bold text-white leading-none font-mono-nums">
+              {vehicle.speedKmh} <span className="text-[9px] text-slate-400 font-sans">KM/H</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 font-mono-nums text-[11px]">
-            <div>
-              <div className="text-[9px] text-slate-400 uppercase">Fuel</div>
-              <div className="w-16 h-1.5 bg-black/60 rounded overflow-hidden mt-0.5">
-                <div
-                  className={`h-full ${vehicle.fuel < 20 ? 'bg-red-500' : 'bg-amber-400'}`}
-                  style={{ width: `${(vehicle.fuel / vehicle.maxFuel) * 100}%` }}
-                />
-              </div>
+          <div className="flex items-center gap-2 font-mono-nums text-[10px]">
+            <div className="w-12 h-1.5 bg-black/60 rounded overflow-hidden" title="Fuel">
+              <div
+                className={`h-full ${vehicle.fuel < 20 ? 'bg-red-500' : 'bg-amber-400'}`}
+                style={{ width: `${(vehicle.fuel / vehicle.maxFuel) * 100}%` }}
+              />
             </div>
-            <div>
-              <div className="text-[9px] text-slate-400 uppercase">Hull</div>
-              <div className="w-16 h-1.5 bg-black/60 rounded overflow-hidden mt-0.5">
-                <div
-                  className={`h-full ${vehicle.durability < 30 ? 'bg-red-500' : 'bg-emerald-400'}`}
-                  style={{ width: `${(vehicle.durability / vehicle.maxDurability) * 100}%` }}
-                />
-              </div>
+            <div className="w-12 h-1.5 bg-black/60 rounded overflow-hidden" title="Hull">
+              <div
+                className={`h-full ${vehicle.durability < 30 ? 'bg-red-500' : 'bg-emerald-400'}`}
+                style={{ width: `${(vehicle.durability / vehicle.maxDurability) * 100}%` }}
+              />
             </div>
           </div>
 
-          {/* Vehicle Seat & Squad Occupants Indicator */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141c25] border border-white/10 text-[11px] text-slate-200">
-            <Users className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span className="font-mono-nums font-semibold text-emerald-300">
-              {vehicle.occupants.length > 0
-                ? `${vehicle.occupants.length}/${vehicle.maxSeats}`
-                : `${1 + vehicle.passengers.length}/${vehicle.maxSeats}`}
-            </span>
-            <span className="hidden sm:inline text-slate-300 truncate max-w-[180px]">
-              {vehicle.occupants.length > 0
-                ? vehicle.occupants
-                    .map((o) => (o.seatIndex === 0 ? `${o.username} (Driver)` : o.username))
-                    .join(', ')
-                : vehicle.passengers.length > 0
-                  ? `You + ${vehicle.passengers.slice(0, 2).join(', ')}`
-                  : 'Driver Seat (1/4)'}
-            </span>
-          </div>
-
-          {/* Vehicle Utility Actions */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
             <button
               onClick={onToggleVehicleCamera}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-[11px] text-white cursor-pointer"
-              title="Toggle Interior / Exterior Camera (V)"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-[10px] text-white cursor-pointer"
+              title="Toggle Camera (V)"
             >
-              <Camera className="w-3.5 h-3.5 text-sky-400" />
-              <span>{vehicle.cameraMode === 'interior' ? 'Interior' : 'Exterior'}</span>
+              <Camera className="w-3 h-3 text-sky-400" />
+              <span className="hidden sm:inline">{vehicle.cameraMode === 'interior' ? 'In' : 'Out'}</span>
             </button>
             <button
               onClick={onHonkHorn}
-              className="p-1.5 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-amber-300 cursor-pointer"
+              className="p-1 rounded bg-[#18222d] hover:bg-[#223040] border border-white/15 text-amber-300 cursor-pointer"
               title="Horn (H)"
             >
-              <Volume2 className="w-3.5 h-3.5" />
+              <Volume2 className="w-3 h-3" />
             </button>
-            <button
-              onClick={onRefuel}
-              className="flex items-center gap-1 px-2 py-1.5 rounded bg-[#18222d] hover:bg-amber-600 hover:text-[#0B0E11] border border-white/15 text-[11px] text-amber-300 cursor-pointer"
-              title="Use Fuel Can"
-            >
-              <Fuel className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={onRepair}
-              className="flex items-center gap-1 px-2 py-1.5 rounded bg-[#18222d] hover:bg-sky-600 hover:text-white border border-white/15 text-[11px] text-sky-300 cursor-pointer"
-              title="Use Repair Tool Kit"
-            >
-              <Wrench className="w-3.5 h-3.5" />
-            </button>
-            {onTriggerPackedHorde && !hordeEscapeActive && (
-              <button
-                onClick={onTriggerPackedHorde}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-red-950/85 hover:bg-red-800 border border-red-400/50 text-[11px] font-bold text-red-200 cursor-pointer"
-                title="Spawn a packed zombie horde behind your vehicle to outrun!"
-              >
-                <Skull className="w-3.5 h-3.5 text-red-400" />
-                <span className="hidden sm:inline">Horde Chase</span>
-              </button>
-            )}
             <button
               onClick={onExitVehicle}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-red-900/75 hover:bg-red-700 border border-red-400/40 text-[11px] font-bold text-white cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-red-900/80 hover:bg-red-700 border border-red-400/40 text-[10px] font-bold text-white cursor-pointer"
               title="Exit Vehicle (E)"
             >
-              <LogOut className="w-3.5 h-3.5" /> Exit
+              <LogOut className="w-3 h-3" /> Exit
             </button>
           </div>
         </div>
 
-        {/* Driver Mode Switcher OR Passenger Combat Banner */}
-        {vehicle.isDriver ? (
-          <div className="flex items-center gap-1 bg-[#0b1016]/90 border border-white/15 rounded-md p-1 text-[10px]">
+        {/* Compact Steering Mode Switcher */}
+        {vehicle.isDriver && (
+          <div className="flex items-center gap-1 bg-[#0b1016]/80 border border-white/15 rounded px-1 py-0.5 text-[9px]">
             {(
               [
-                { id: 'pad', label: 'A: Pad Controls' },
-                { id: 'tilt', label: 'B: Tilt Steering' },
-                { id: 'wheel', label: 'C: Virtual Wheel' },
+                { id: 'pad', label: 'Pad' },
+                { id: 'tilt', label: 'Tilt' },
+                { id: 'wheel', label: 'Wheel' },
               ] as const
             ).map((m) => (
               <button
                 key={m.id}
                 onClick={() => onChangeControlMode(m.id)}
-                className={`px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
                   controlMode === m.id
                     ? 'bg-amber-500 text-[#0B0E11]'
                     : 'text-slate-300 hover:bg-white/10'
@@ -324,18 +265,13 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
               </button>
             ))}
           </div>
-        ) : (
-          <div className="px-3 py-1 bg-[#0b1016]/92 border border-sky-400/45 rounded-md text-[11px] text-sky-200 font-medium">
-            PASSENGER SEAT {vehicle.seatIndex + 1} · Driver:{' '}
-            <span className="font-bold text-white">{vehicle.driverName || 'Teammate'}</span> — Click to shoot & press G to throw grenades out the window!
-          </div>
         )}
       </div>
 
-      {/* LEFT SIDE STEERING INTERFACE (Driver Only — Changes cleanly by Option A / B / C) */}
+      {/* LEFT SIDE STEERING INTERFACE (Tucked neatly at bottom-left corner) */}
       {vehicle.isDriver && (
       <>
-      <div className="fixed bottom-16 left-5 pointer-events-auto touch-none">
+      <div className="fixed bottom-4 left-4 pointer-events-auto touch-none">
         {controlMode === 'pad' && (
           <div className="flex items-center gap-3">
             <button
@@ -479,7 +415,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
       </div>
 
       {/* RIGHT SIDE PEDALS: Accelerate, Brake, Reverse, Handbrake */}
-      <div className="fixed bottom-16 right-5 pointer-events-auto touch-none flex items-end gap-2.5">
+      <div className="fixed bottom-4 right-4 pointer-events-auto touch-none flex items-end gap-2">
         <div className="flex flex-col gap-2">
           <button
             onPointerDown={(e) => {

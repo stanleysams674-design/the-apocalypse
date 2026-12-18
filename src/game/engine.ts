@@ -17,6 +17,9 @@ import {
   createHelicopterModel,
   createHospitalSignModel,
   createLootCrateModel,
+  createNaturalBushGeometry,
+  createNaturalRockGeometry,
+  createPineTreeGeometries,
   createRealisticTreeGeometries,
   createRustedWreckCarModel,
   createSupplyAirdropModel,
@@ -24,6 +27,7 @@ import {
   createVehicleModel,
   createVineClusterModel,
   createWelcomeSignModel,
+  createWildGrassGeometry,
   createZombieModel,
   equipWeaponOnRig,
   HelicopterRig,
@@ -205,7 +209,7 @@ interface GrenadeEntity {
 }
 
 interface ExplosionVfx {
-  light: THREE.PointLight;
+  light?: THREE.PointLight | null;
   flashMesh: THREE.Mesh;
   shockwaveMesh: THREE.Mesh;
   fireballMesh: THREE.Mesh;
@@ -324,13 +328,13 @@ const _cFog = new THREE.Color();
 const _cSun = new THREE.Color();
 const _cLightning = new THREE.Color('#cbd5e1');
 
-const SKY_DAY = new THREE.Color('#7a8e9c');
-const SKY_SUNSET = new THREE.Color('#a86336');
+const SKY_DAY = new THREE.Color('#8ec2e8');
+const SKY_SUNSET = new THREE.Color('#d49b6a');
 const SKY_NIGHT = new THREE.Color('#0c121b');
-const SKY_DAWN = new THREE.Color('#6b6375');
+const SKY_DAWN = new THREE.Color('#7fa3bf');
 
-const SUN_DAY = new THREE.Color('#fff2d6');
-const SUN_SUNSET = new THREE.Color('#ffa24a');
+const SUN_DAY = new THREE.Color('#fff8e6');
+const SUN_SUNSET = new THREE.Color('#ffbd72');
 const SUN_NIGHT = new THREE.Color('#476591');
 
 export class ApocalypseEngine {
@@ -355,10 +359,18 @@ export class ApocalypseEngine {
   private showcaseStageGroup = new THREE.Group();
   private flashlightSpot: THREE.SpotLight | null = null;
   private muzzleLight: THREE.PointLight | null = null;
+  private explosionLight: THREE.PointLight | null = null;
   private flashlightCone: THREE.Mesh;
   private flashlightEnabled = true;
   private skyDome: THREE.Mesh | null = null;
-  private roadMaterials: THREE.MeshPhysicalMaterial[] = [];
+  private roadMaterials: THREE.MeshStandardMaterial[] = [];
+  private grassWindUniform = { value: 0 };
+  private tabHidden = false;
+  private lastFrameTimeMs = 0;
+  private avgFrameMs = 16.6;
+  private drsSampleFrames = 0;
+  private dynamicPixelScale = 1.0;
+  private baseTargetPixelRatio = 1.0;
   private lightningTimer = 11;
   private lightningFlash = 0;
   private rainPoints: THREE.Points | null = null;
@@ -527,8 +539,8 @@ export class ApocalypseEngine {
   private brakeScreechCooldown = 0;
   private spatialZombieAudioTimer = 0.8;
 
-  // Time & Weather
-  private timeOfDay = 17.35; // Cinematic golden-hour sunset matching visual reference
+  // Time & Weather (Bright daylight-only cycle — night time removed)
+  private timeOfDay = 11.5;
   private dayCount = 1;
   private weather: WeatherType = 'clear';
   private weatherTimer = 95;
@@ -728,18 +740,19 @@ export class ApocalypseEngine {
       typeof window !== 'undefined' &&
       ('ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth < 900);
 
-    // 2. Renderer
+    // 2. Renderer (thermal-friendly powerPreference & pixel-ratio cap)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: !this.isSoftwareGl && !this.isMobileDevice,
+      powerPreference: this.isMobileDevice ? 'default' : 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, this.isMobileDevice ? 1.5 : 2)
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.toneMappingExposure = 1.12;
+    this.baseTargetPixelRatio = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, this.isMobileDevice ? 1.15 : 1.5);
+    this.renderer.setPixelRatio(this.baseTargetPixelRatio);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && !this.isMobileDevice;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
 
@@ -748,14 +761,14 @@ export class ApocalypseEngine {
 
     // 3. Scene & PMREM Environment
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#7f4c30');
-    this.scene.fog = new THREE.FogExp2('#8c5334', 0.0072);
+    this.scene.background = new THREE.Color('#8ec2e8');
+    this.scene.fog = new THREE.FogExp2('#9bc6e6', 0.0038);
 
     try {
       if (!this.isSoftwareGl) {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
         this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        this.scene.environmentIntensity = 1.06;
+        this.scene.environmentIntensity = 0.96;
         pmrem.dispose();
       }
     } catch (e) {
@@ -774,9 +787,9 @@ export class ApocalypseEngine {
     this.scene.add(this.camera);
 
     // 5. Procedural Textures
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    this.textures = createProceduralTextures(Math.min(4, this.renderer.capabilities.getMaxAnisotropy()));
 
-    // 5b. Panoramic Cinematic Sky Dome (golden-hour sunset clouds & glowing horizon)
+    // 5b. Panoramic Natural Daylight Sky Dome (azure sky, sunlit cumulus clouds & warm horizon)
     this.skyDome = new THREE.Mesh(
       new THREE.SphereGeometry(390, 28, 18),
       new THREE.MeshBasicMaterial({
@@ -789,18 +802,18 @@ export class ApocalypseEngine {
     );
     this.scene.add(this.skyDome);
 
-    // 6. Lighting Rig (warm golden-hour key light + cool atmospheric sky hemisphere fill)
-    this.hemiLight = new THREE.HemisphereLight(0x9ab4d2, 0x3b2a20, 0.82);
+    // 6. Lighting Rig (natural crisp daylight sun + cool sky / sunlit meadow ground bounce)
+    this.hemiLight = new THREE.HemisphereLight(0xc2e0f7, 0x4b5d3f, 0.96);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xffad5c, 2.0);
-    this.sunLight.position.set(60, 42, -95);
-    this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = this.isMobileDevice ? 1024 : 2048;
-    this.sunLight.shadow.mapSize.height = this.isMobileDevice ? 1024 : 2048;
+    this.sunLight = new THREE.DirectionalLight(0xfff8e6, 1.88);
+    this.sunLight.position.set(60, 74, -85);
+    this.sunLight.castShadow = !this.isSoftwareGl && !this.isMobileDevice;
+    this.sunLight.shadow.mapSize.width = this.isMobileDevice ? 1024 : 1536;
+    this.sunLight.shadow.mapSize.height = this.isMobileDevice ? 1024 : 1536;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 220;
-    const d = 56;
+    this.sunLight.shadow.camera.far = 210;
+    const d = 46;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
@@ -811,7 +824,7 @@ export class ApocalypseEngine {
     this.scene.add(this.sunLight.target);
 
     // 3-Point Cinematic Character Selection Studio Lighting Rig (Key + Cool Rim + Warm Fill)
-    this.showcaseSpot = new THREE.SpotLight(0xffdfba, 0, 28, Math.PI / 4.2, 0.55, 1.15);
+    this.showcaseSpot = new THREE.SpotLight(0xfff0dc, 0, 28, Math.PI / 4.2, 0.55, 1.15);
     this.showcaseSpot.position.set(-53.2, 6.2, 69.2);
     this.scene.add(this.showcaseSpot);
     this.scene.add(this.showcaseSpot.target);
@@ -820,11 +833,11 @@ export class ApocalypseEngine {
     this.showcaseRimLight.position.set(-56.8, 3.2, 62.6);
     this.scene.add(this.showcaseRimLight);
 
-    this.showcaseFillLight = new THREE.PointLight(0xff8e42, 0, 14, 1.5);
+    this.showcaseFillLight = new THREE.PointLight(0xffb47d, 0, 14, 1.5);
     this.showcaseFillLight.position.set(-52.4, 1.4, 67.2);
     this.scene.add(this.showcaseFillLight);
 
-    // Tactical Survival Flashlight & Dynamic Muzzle Flash Point Light
+    // Tactical Survival Flashlight, Muzzle Flash & Reusable Explosion Light (zero shader recompilation!)
     if (!this.isSoftwareGl) {
       this.flashlightSpot = new THREE.SpotLight(0xfff6e0, 0, 42, Math.PI / 5.2, 0.62, 1.45);
       this.flashlightSpot.position.set(-56, 1.6, 56);
@@ -833,6 +846,9 @@ export class ApocalypseEngine {
 
       this.muzzleLight = new THREE.PointLight(0xff9b3d, 0, 14, 1.8);
       this.scene.add(this.muzzleLight);
+
+      this.explosionLight = new THREE.PointLight(0xff8c2b, 0, 30, 1.5);
+      this.scene.add(this.explosionLight);
     }
     const coneGeo = new THREE.ConeGeometry(3.2, 14, 18, 1, true);
     coneGeo.translate(0, -7, 0);
@@ -929,58 +945,49 @@ export class ApocalypseEngine {
   }
 
   private buildCityWorld() {
-    // Extended weathered urban ground with normal map detail
+    // Extended sunlit meadow & natural earth ground with normal detail
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(920, 920),
       new THREE.MeshStandardMaterial({
         map: this.textures.terrain,
         normalMap: this.textures.terrainNormal,
-        normalScale: new THREE.Vector2(0.75, 0.75),
-        roughness: 0.94,
-        metalness: 0.02,
+        normalScale: new THREE.Vector2(0.68, 0.68),
+        roughness: 0.92,
+        metalness: 0.01,
       })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     this.scene.add(ground);
 
-    // PBR Wet-Reflective Cracked Asphalt Road Network (clearcoat + puddle roughness maps)
-    const roadMat = new THREE.MeshPhysicalMaterial({
-      map: this.textures.asphalt,
-      normalMap: this.textures.asphaltNormal,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughnessMap: this.textures.asphaltRoughness,
+    // Lightweight PBR Asphalt Road Network (single shared material & texture repeat -> minimal GPU cost)
+    const repeatLen = Math.round(340 / 14);
+    const roadMap = this.textures.asphalt.clone();
+    roadMap.needsUpdate = true;
+    roadMap.repeat.set(1, repeatLen);
+    const roadNorm = this.textures.asphaltNormal.clone();
+    roadNorm.needsUpdate = true;
+    roadNorm.repeat.set(1, repeatLen);
+    const roadRough = this.textures.asphaltRoughness.clone();
+    roadRough.needsUpdate = true;
+    roadRough.repeat.set(1, repeatLen);
+
+    const sharedRoadMat = new THREE.MeshStandardMaterial({
+      map: roadMap,
+      normalMap: roadNorm,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: roadRough,
       roughness: 0.68,
       metalness: 0.12,
-      clearcoat: 0.42,
-      clearcoatRoughness: 0.22,
-      envMapIntensity: 1.5,
+      envMapIntensity: 1.15,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+    this.roadMaterials.push(sharedRoadMat);
 
     const addRoad = (x: number, z: number, w: number, l: number, rotate = false) => {
-      const mat = roadMat.clone();
-      const repeatLen = Math.max(1, Math.round(l / 14));
-      const tex = this.textures.asphalt.clone();
-      tex.needsUpdate = true;
-      tex.repeat.set(1, repeatLen);
-      mat.map = tex;
-
-      const nTex = this.textures.asphaltNormal.clone();
-      nTex.needsUpdate = true;
-      nTex.repeat.set(1, repeatLen);
-      mat.normalMap = nTex;
-
-      const rTex = this.textures.asphaltRoughness.clone();
-      rTex.needsUpdate = true;
-      rTex.repeat.set(1, repeatLen);
-      mat.roughnessMap = rTex;
-
-      this.roadMaterials.push(mat);
-
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), mat);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, l), sharedRoadMat);
       mesh.rotation.x = -Math.PI / 2;
       if (rotate) mesh.rotation.z = Math.PI / 2;
       mesh.position.set(x, 0.03, z);
@@ -1000,18 +1007,16 @@ export class ApocalypseEngine {
     addRoad(0, 36, 14, 340, true);
     addRoad(0, 108, 12, 340, true);
 
-    // Mirror-Gloss Rainwater Puddles on Avenues (reflecting golden sunset sky like visual reference!)
+    // Sunlit Sky-Reflecting Rainwater Puddles on Avenues (lightweight StandardMaterial)
     const puddleGeo = new THREE.CircleGeometry(1, 14);
     puddleGeo.rotateX(-Math.PI / 2);
-    const puddleMat = new THREE.MeshPhysicalMaterial({
-      color: '#3a342e',
-      roughness: 0.04,
-      metalness: 0.72,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 2.3,
+    const puddleMat = new THREE.MeshStandardMaterial({
+      color: '#5c7c96',
+      roughness: 0.08,
+      metalness: 0.54,
+      envMapIntensity: 1.75,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.56,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -1036,71 +1041,111 @@ export class ApocalypseEngine {
     puddles.computeBoundingSphere();
     this.scene.add(puddles);
 
-    // Distant ruined city skyline silhouettes with spire details
-    const silhouetteMat = new THREE.MeshStandardMaterial({
-      color: '#161b22',
-      roughness: 0.94,
-      metalness: 0.08,
-    });
-    for (let i = 0; i < 46; i++) {
-      const angle = (i / 46) * Math.PI * 2;
-      const dist = 205 + (i % 4) * 26;
-      const bw = 14 + (i % 5) * 7;
-      const bh = 20 + (i % 8) * 12;
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bw * 0.85), silhouetteMat);
-      mesh.position.set(Math.cos(angle) * dist, bh * 0.5, Math.sin(angle) * dist);
-      mesh.rotation.y = angle;
-      this.scene.add(mesh);
-      if (i % 3 === 0) {
-        const crown = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.55, bh * 0.25, bw * 0.5), silhouetteMat);
-        crown.position.set(Math.cos(angle) * dist, bh + bh * 0.12, Math.sin(angle) * dist);
-        crown.rotation.y = angle;
-        this.scene.add(crown);
+    // Rolling Natural Sunlit Hills & Distant Mountain Ridge encircling the valley (1 draw call!)
+    const hillGeo = new THREE.SphereGeometry(1, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    const hillMat = new THREE.MeshLambertMaterial({ color: '#ffffff' });
+    const hillCount = 34;
+    const hills = new THREE.InstancedMesh(hillGeo, hillMat, hillCount);
+    const hillTint = new THREE.Color();
+    for (let i = 0; i < hillCount; i++) {
+      const angle = (i / hillCount) * Math.PI * 2 + (i % 2) * 0.09;
+      const outer = i % 2 === 0;
+      const dist = outer ? 255 + (i % 3) * 24 : 206 + (i % 4) * 14;
+      const rx = outer ? 58 + (i % 5) * 14 : 38 + (i % 4) * 11;
+      const ry = outer ? 28 + (i % 6) * 8 : 13 + (i % 5) * 4.5;
+      const rz = outer ? 44 + (i % 4) * 12 : 30 + (i % 3) * 9;
+      pDummy.position.set(Math.cos(angle) * dist, -1.8, Math.sin(angle) * dist);
+      pDummy.rotation.set(0, angle + 0.4, 0);
+      pDummy.scale.set(rx, ry, rz);
+      pDummy.updateMatrix();
+      hills.setMatrixAt(i, pDummy.matrix);
+      if (outer) {
+        // Distant atmospheric blue-sage mountain ridges
+        hillTint.setHSL(0.36 + (i % 3) * 0.04, 0.22, 0.42 + (i % 3) * 0.04);
+      } else {
+        // Closer sunlit woodland foothills
+        hillTint.setHSL(0.28 + (i % 4) * 0.02, 0.32, 0.34 + (i % 3) * 0.04);
       }
+      hills.setColorAt(i, hillTint);
     }
+    hills.instanceMatrix.needsUpdate = true;
+    if (hills.instanceColor) hills.instanceColor.needsUpdate = true;
+    hills.computeBoundingSphere();
+    this.scene.add(hills);
+
+    // Subtle Distant Weathered City Skyline tucked softly along one side of the valley
+    const skylineGeo = new THREE.BoxGeometry(1, 1, 1);
+    const skylineMat = new THREE.MeshLambertMaterial({ color: '#6b7d8c' });
+    const skylineCount = 24;
+    const skyline = new THREE.InstancedMesh(skylineGeo, skylineMat, skylineCount);
+    for (let i = 0; i < skylineCount; i++) {
+      const angle = (i / skylineCount) * Math.PI * 2;
+      const dist = 212 + (i % 3) * 20;
+      const bw = 12 + (i % 4) * 5;
+      const bh = 16 + (i % 6) * 8;
+      pDummy.position.set(Math.cos(angle) * dist, bh * 0.5, Math.sin(angle) * dist);
+      pDummy.rotation.set(0, angle, 0);
+      pDummy.scale.set(bw, bh, bw * 0.82);
+      pDummy.updateMatrix();
+      skyline.setMatrixAt(i, pDummy.matrix);
+    }
+    skyline.computeBoundingSphere();
+    this.scene.add(skyline);
 
     // Build all 19 named Landmarks with detailed architecture, interiors & loot containers
     for (const lm of LANDMARKS) {
       this.buildLandmark(lm);
     }
 
-    // Realistic Multi-Branch Instanced Urban Trees (curved trunks + organic layered foliage clusters)
-    const treeCount = 105;
-    const { trunkGeo, foliageGeo } = createRealisticTreeGeometries();
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    const castFoliageShadows = !this.isSoftwareGl && !this.isMobileDevice;
 
-    const trunks = new THREE.InstancedMesh(
-      trunkGeo,
+    // 1. Multi-Branch Instanced Deciduous Trees (root-flared bark trunks + sunlit vertex-AO leaf canopies)
+    const treeCount = this.isMobileDevice ? 78 : 105;
+    const { trunkGeo, foliageGeo } = createRealisticTreeGeometries();
+    const barkMat = new THREE.MeshStandardMaterial({
+      map: this.textures.bark,
+      normalMap: this.textures.barkNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.92,
+      metalness: 0.01,
+    });
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, barkMat, treeCount);
+    const crowns = new THREE.InstancedMesh(
+      foliageGeo,
       new THREE.MeshStandardMaterial({
-        map: this.textures.bark,
-        normalMap: this.textures.barkNormal,
-        normalScale: new THREE.Vector2(1.0, 1.0),
-        roughness: 0.92,
+        map: this.textures.foliageLeaf,
+        vertexColors: true,
+        roughness: 0.84,
+        metalness: 0.02,
       }),
       treeCount
     );
-    const crowns = new THREE.InstancedMesh(
-      foliageGeo,
-      new THREE.MeshStandardMaterial({ color: '#30432c', roughness: 0.88, metalness: 0.02 }),
-      treeCount
-    );
-    trunks.castShadow = !this.isSoftwareGl;
-    crowns.castShadow = !this.isSoftwareGl;
+    trunks.castShadow = castFoliageShadows;
+    crowns.castShadow = castFoliageShadows;
+    crowns.receiveShadow = true;
 
-    const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
     let placed = 0;
     for (let attempt = 0; attempt < 550 && placed < treeCount; attempt++) {
       const tx = (Math.random() - 0.5) * 320;
       const tz = (Math.random() - 0.5) * 320;
       if (this.isPointOnRoadOrBuilding(tx, tz, 4.8)) continue;
-      const s = 0.85 + Math.random() * 0.42;
+      const s = 0.85 + Math.random() * 0.45;
       dummy.position.set(tx, 0, tz);
-      dummy.rotation.set(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.06);
-      dummy.scale.set(s, s * (0.9 + Math.random() * 0.28), s);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.05);
+      dummy.scale.set(s, s * (0.92 + Math.random() * 0.28), s);
       dummy.updateMatrix();
       trunks.setMatrixAt(placed, dummy.matrix);
       crowns.setMatrixAt(placed, dummy.matrix);
-      tint.setHSL(0.26 + (Math.random() - 0.5) * 0.06, 0.24, 0.19 + Math.random() * 0.09);
+      // Sunlit vibrant natural deciduous greens with occasional warm sunlit olive/autumn gold
+      const isWarm = Math.random() < 0.14;
+      if (isWarm) {
+        tint.setHSL(0.14 + Math.random() * 0.06, 0.45, 0.56 + Math.random() * 0.12);
+      } else {
+        tint.setHSL(0.26 + (Math.random() - 0.5) * 0.06, 0.36 + Math.random() * 0.12, 0.54 + Math.random() * 0.16);
+      }
       crowns.setColorAt(placed, tint);
       placed++;
     }
@@ -1112,6 +1157,170 @@ export class ApocalypseEngine {
     trunks.computeBoundingSphere();
     crowns.computeBoundingSphere();
     this.scene.add(trunks, crowns);
+
+    // 2. Evergreen Conifer Pine Groves framing parks & outer natural woodlands
+    const pineCount = this.isMobileDevice ? 64 : 96;
+    const { trunkGeo: pineTrunkGeo, foliageGeo: pineFoliageGeo } = createPineTreeGeometries();
+    const pineTrunks = new THREE.InstancedMesh(pineTrunkGeo, barkMat, pineCount);
+    const pineCrowns = new THREE.InstancedMesh(
+      pineFoliageGeo,
+      new THREE.MeshStandardMaterial({
+        map: this.textures.foliageLeaf,
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0.01,
+      }),
+      pineCount
+    );
+    pineCrowns.castShadow = castFoliageShadows;
+    pineCrowns.receiveShadow = true;
+
+    let pinePlaced = 0;
+    for (let attempt = 0; attempt < 520 && pinePlaced < pineCount; attempt++) {
+      // Favor outer natural belt and green park corners
+      const onRim = attempt % 3 !== 0;
+      let px: number;
+      let pz: number;
+      if (onRim) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 128 + Math.random() * 58;
+        px = Math.cos(a) * r;
+        pz = Math.sin(a) * r;
+      } else {
+        px = (Math.random() - 0.5) * 290;
+        pz = (Math.random() - 0.5) * 290;
+      }
+      if (this.isPointOnRoadOrBuilding(px, pz, 4.6)) continue;
+      const s = 0.85 + Math.random() * 0.52;
+      dummy.position.set(px, 0, pz);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.04);
+      dummy.scale.set(s, s * (0.95 + Math.random() * 0.3), s);
+      dummy.updateMatrix();
+      pineTrunks.setMatrixAt(pinePlaced, dummy.matrix);
+      pineCrowns.setMatrixAt(pinePlaced, dummy.matrix);
+      tint.setHSL(0.34 + (Math.random() - 0.5) * 0.04, 0.34, 0.48 + Math.random() * 0.14);
+      pineCrowns.setColorAt(pinePlaced, tint);
+      pinePlaced++;
+    }
+    pineTrunks.count = pinePlaced;
+    pineCrowns.count = pinePlaced;
+    pineTrunks.instanceMatrix.needsUpdate = true;
+    pineCrowns.instanceMatrix.needsUpdate = true;
+    if (pineCrowns.instanceColor) pineCrowns.instanceColor.needsUpdate = true;
+    pineTrunks.computeBoundingSphere();
+    pineCrowns.computeBoundingSphere();
+    this.scene.add(pineTrunks, pineCrowns);
+
+    // 3. Organic Leafy Shrubs & Hedges (fast MeshLambertMaterial, 1 draw call)
+    const bushCount = this.isMobileDevice ? 95 : 145;
+    const bushGeo = createNaturalBushGeometry();
+    const bushes = new THREE.InstancedMesh(
+      bushGeo,
+      new THREE.MeshLambertMaterial({
+        map: this.textures.foliageLeaf,
+        vertexColors: true,
+      }),
+      bushCount
+    );
+    bushes.receiveShadow = true;
+    let bushPlaced = 0;
+    for (let attempt = 0; attempt < 600 && bushPlaced < bushCount; attempt++) {
+      const bx = (Math.random() - 0.5) * 300;
+      const bz = (Math.random() - 0.5) * 300;
+      if (this.isPointOnRoadOrBuilding(bx, bz, 2.2)) continue;
+      const sx = 0.72 + Math.random() * 0.72;
+      const sy = 0.65 + Math.random() * 0.55;
+      dummy.position.set(bx, 0, bz);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      dummy.scale.set(sx, sy, sx * (0.85 + Math.random() * 0.3));
+      dummy.updateMatrix();
+      bushes.setMatrixAt(bushPlaced, dummy.matrix);
+      tint.setHSL(0.27 + (Math.random() - 0.5) * 0.05, 0.38, 0.56 + Math.random() * 0.16);
+      bushes.setColorAt(bushPlaced, tint);
+      bushPlaced++;
+    }
+    bushes.count = bushPlaced;
+    bushes.instanceMatrix.needsUpdate = true;
+    if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
+    bushes.computeBoundingSphere();
+    this.scene.add(bushes);
+
+    // 4. Weathered Mossy Granite Boulders & Natural Rock Outcrops (1 draw call)
+    const rockCount = this.isMobileDevice ? 48 : 74;
+    const rockGeo = createNaturalRockGeometry();
+    const rocks = new THREE.InstancedMesh(
+      rockGeo,
+      new THREE.MeshStandardMaterial({
+        map: this.textures.rock,
+        normalMap: this.textures.rockNormal,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughness: 0.9,
+        metalness: 0.03,
+      }),
+      rockCount
+    );
+    rocks.receiveShadow = true;
+    let rockPlaced = 0;
+    for (let attempt = 0; attempt < 420 && rockPlaced < rockCount; attempt++) {
+      const rx = (Math.random() - 0.5) * 310;
+      const rz = (Math.random() - 0.5) * 310;
+      if (this.isPointOnRoadOrBuilding(rx, rz, 2.6)) continue;
+      const s = 0.55 + Math.random() * 0.95;
+      dummy.position.set(rx, -0.05, rz);
+      dummy.rotation.set((Math.random() - 0.5) * 0.2, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.2);
+      dummy.scale.set(s * (0.9 + Math.random() * 0.5), s * (0.55 + Math.random() * 0.45), s * (0.85 + Math.random() * 0.45));
+      dummy.updateMatrix();
+      rocks.setMatrixAt(rockPlaced, dummy.matrix);
+      tint.setHSL(0.14 + Math.random() * 0.08, 0.08, 0.72 + Math.random() * 0.18);
+      rocks.setColorAt(rockPlaced, tint);
+      rockPlaced++;
+    }
+    rocks.count = rockPlaced;
+    rocks.instanceMatrix.needsUpdate = true;
+    if (rocks.instanceColor) rocks.instanceColor.needsUpdate = true;
+    rocks.computeBoundingSphere();
+    this.scene.add(rocks);
+
+    // 5. Swaying Sunlit Wild Meadow Grass Tufts (1 draw call + GPU vertex wind sway!)
+    const grassCount = this.isMobileDevice ? 220 : 380;
+    const grassGeo = createWildGrassGeometry();
+    const grassMat = new THREE.MeshLambertMaterial({
+      color: '#ffffff',
+      side: THREE.DoubleSide,
+    });
+    const windUniform = this.grassWindUniform;
+    grassMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniform;
+      shader.vertexShader = 'uniform float uWindTime;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float sway = sin(uWindTime * 2.1 + instanceMatrix[3][0] * 0.35 + instanceMatrix[3][2] * 0.25) * 0.12 * position.y;
+        transformed.x += sway;
+        transformed.z += sway * 0.45;`
+      );
+    };
+    const grassTufts = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+    let grassPlaced = 0;
+    for (let attempt = 0; attempt < 1100 && grassPlaced < grassCount; attempt++) {
+      const gx = (Math.random() - 0.5) * 260;
+      const gz = (Math.random() - 0.5) * 260;
+      if (this.isPointOnRoadOrBuilding(gx, gz, 1.4)) continue;
+      const gs = 0.8 + Math.random() * 0.75;
+      dummy.position.set(gx, 0, gz);
+      dummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      dummy.scale.set(gs, gs * (0.85 + Math.random() * 0.45), gs);
+      dummy.updateMatrix();
+      grassTufts.setMatrixAt(grassPlaced, dummy.matrix);
+      tint.setHSL(0.24 + (Math.random() - 0.5) * 0.06, 0.44 + Math.random() * 0.12, 0.36 + Math.random() * 0.14);
+      grassTufts.setColorAt(grassPlaced, tint);
+      grassPlaced++;
+    }
+    grassTufts.count = grassPlaced;
+    grassTufts.instanceMatrix.needsUpdate = true;
+    if (grassTufts.instanceColor) grassTufts.instanceColor.needsUpdate = true;
+    grassTufts.computeBoundingSphere();
+    this.scene.add(grassTufts);
 
     // Instanced Concrete Quarantine Jersey Barriers & Street Debris along avenues
     const barrierShape = new THREE.Shape();
@@ -1317,10 +1526,6 @@ export class ApocalypseEngine {
       lantern.position.set(0, 1.25, 1.5);
       group.add(lantern);
 
-      const campLight = new THREE.PointLight(0xffb74d, 2.2, 24, 1.6);
-      campLight.position.set(0, 3.2, 1.5);
-      group.add(campLight);
-
       this.colliders.push({
         minX: lm.x - 5,
         maxX: lm.x + 5,
@@ -1474,15 +1679,15 @@ export class ApocalypseEngine {
         group.add(crate);
       });
 
-      // Atmospheric Interior Room Lighting
-      const interiorLight = new THREE.PointLight(
-        lm.kind === 'hospital' ? 0x2dd4bf : lm.kind === 'warehouse' ? 0xf59e0b : 0x38bdf8,
-        1.8,
-        16,
-        1.5
+      // Emissive ceiling fixture (zero dynamic PointLight overhead for cool thermal performance)
+      const ceilingLamp = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 0.12, 0.45),
+        new THREE.MeshBasicMaterial({
+          color: lm.kind === 'hospital' ? '#5eead4' : lm.kind === 'warehouse' ? '#fcd34d' : '#bae6fd',
+        })
       );
-      interiorLight.position.set(0, lm.height - 0.8, 0);
-      group.add(interiorLight);
+      ceilingLamp.position.set(0, lm.height - 0.28, 0);
+      group.add(ceilingLamp);
 
       // Special Hospital Antidote Synthesizer Terminal inside St. Mercy Central Hospital
       if (lm.id === 'med_hospital') {
@@ -1498,16 +1703,12 @@ export class ApocalypseEngine {
           new THREE.MeshStandardMaterial({
             color: '#14b8a6',
             emissive: new THREE.Color('#0d9488'),
-            emissiveIntensity: 1.9,
+            emissiveIntensity: 2.2,
             roughness: 0.15,
           })
         );
         vial.position.set(0, 1.85, -lm.depth * 0.28);
         group.add(vial);
-
-        const labLight = new THREE.PointLight(0x2dd4bf, 2.5, 22, 1.5);
-        labLight.position.set(0, 3.6, -lm.depth * 0.22);
-        group.add(labLight);
 
         // Iconic "+ HOSPITAL" Architectural Signboard & Tattered "STAY ALIVE" Banner + Creeping Vines
         const hospSign = createHospitalSignModel(this.textures.hospitalSign);
@@ -1865,9 +2066,7 @@ export class ApocalypseEngine {
       })
     );
     towerLamp.position.set(0, 4.75, 1.65);
-    const towerFlood = new THREE.PointLight('#fbbf24', 6.5, 28, 1.45);
-    towerFlood.position.set(0, 4.8, 3.2);
-    towerGroup.add(railF, railL, railR, towerLamp, towerFlood);
+    towerGroup.add(railF, railL, railR, towerLamp);
     this.menuDioramaGroup.add(towerGroup);
 
     // Fortified outer concrete jersey barriers & sandbag defensive line outside gate
@@ -1887,7 +2086,7 @@ export class ApocalypseEngine {
     heroSign.scale.setScalar(0.84);
     this.menuDioramaGroup.add(heroSign);
 
-    // Burning oil drum fire barrel warming the shelter entrance & casting flickering amber light
+    // Burning oil drum fire barrel warming the shelter entrance (emissive core — zero extra PointLight)
     const fireBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.34, 0.98, 12), menuSteelMat);
     fireBarrel.position.set(-3.8, 0.49, 12.6);
     const emberCore = new THREE.Mesh(
@@ -1895,14 +2094,8 @@ export class ApocalypseEngine {
       new THREE.MeshBasicMaterial({ color: '#ff7b29' })
     );
     emberCore.position.set(-3.8, 1.02, 12.6);
-    this.menuFireLight = new THREE.PointLight('#ff7b29', 6.2, 22, 1.4);
-    this.menuFireLight.position.set(-3.8, 1.65, 12.6);
-    this.menuDioramaGroup.add(fireBarrel, emberCore, this.menuFireLight);
-
-    // Warm shelter courtyard lantern light + subtle smoke plumes rising from barrel & distant street
-    const courtLight = new THREE.PointLight('#f59e0b', 4.8, 22, 1.5);
-    courtLight.position.set(0.5, 3.4, 5.5);
-    this.menuDioramaGroup.add(courtLight);
+    this.menuFireLight = null;
+    this.menuDioramaGroup.add(fireBarrel, emberCore);
 
     const smokeMat = new THREE.MeshBasicMaterial({
       color: '#64748b',
@@ -1918,7 +2111,7 @@ export class ApocalypseEngine {
       this.menuSmokePuffs.push(puff);
     }
 
-    // Wrecked abandoned car out in the dark night street beyond the barriers
+    // Wrecked abandoned car out in the street beyond the barriers
     const streetWreck = createRustedWreckCarModel('#3f1d28');
     streetWreck.position.set(11.5, 0, 22.5);
     streetWreck.rotation.y = -0.68;
@@ -1927,9 +2120,7 @@ export class ApocalypseEngine {
     // Concrete spotlight post on west side of gate
     const westPole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 4.8, 8), menuConcreteMat);
     westPole.position.set(-6.8, 2.4, 11.4);
-    const westFlood = new THREE.PointLight('#cbd5e1', 3.4, 22, 1.5);
-    westFlood.position.set(-6.5, 4.6, 12.2);
-    this.menuDioramaGroup.add(westPole, westFlood);
+    this.menuDioramaGroup.add(westPole);
 
     // 5 Accurate Survivors standing guard & moving around Outpost Haven at night
     const guardConfigs: {
@@ -2157,8 +2348,10 @@ export class ApocalypseEngine {
       gameAudio.stopCharacterVoicePreview();
     } else if (mode === 'playing') {
       gameAudio.stopCinematicAmbience();
-      const isNightNow = this.timeOfDay < 5.5 || this.timeOfDay > 19.5;
-      gameAudio.startGameplayMusic(isNightNow ? 'exploration_night' : 'exploration_day');
+      if (this.timeOfDay < 7.5 || this.timeOfDay > 16.6) {
+        this.timeOfDay = 11.5;
+      }
+      gameAudio.startGameplayMusic('exploration_day');
     }
 
     // Show/hide gameplay zombies & crew during intro/menu so cinematic staging stays crisp
@@ -2876,8 +3069,8 @@ export class ApocalypseEngine {
   public restAtShelter() {
     this.playerHp = this.playerMaxHp;
     this.playerStamina = this.playerMaxStamina;
-    this.timeOfDay = (this.timeOfDay + 6) % 24;
-    if (this.timeOfDay < 6) this.dayCount++;
+    this.timeOfDay = 8.5;
+    this.dayCount++;
     for (const c of this.crew) {
       if (c.alive) c.hp = c.maxHp;
     }
@@ -2903,7 +3096,8 @@ export class ApocalypseEngine {
     this.grenades = [];
 
     for (const ex of this.explosions) {
-      this.scene.remove(ex.light, ex.flashMesh, ex.fireballMesh, ex.shockwaveMesh);
+      if (ex.light) ex.light.intensity = 0;
+      this.scene.remove(ex.flashMesh, ex.fireballMesh, ex.shockwaveMesh);
       (ex.flashMesh.material as THREE.Material).dispose();
       (ex.fireballMesh.material as THREE.Material).dispose();
       (ex.shockwaveMesh.material as THREE.Material).dispose();
@@ -2915,6 +3109,7 @@ export class ApocalypseEngine {
         this.scene.remove(dm.mesh);
       }
     }
+    if (this.explosionLight) this.explosionLight.intensity = 0;
     this.explosions = [];
 
     for (const sc of this.scorchMarks) {
@@ -2957,7 +3152,7 @@ export class ApocalypseEngine {
     this.thirst = 100;
     this.kills = 0;
     this.dayCount = 1;
-    this.timeOfDay = 17.35;
+    this.timeOfDay = 11.5;
     this.reachedLandmarks.clear();
 
     this.mouseDown = false;
@@ -3738,12 +3933,6 @@ export class ApocalypseEngine {
         const head = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.35, 0.45), headMat);
         head.position.set(lx, 5.7, lz);
         this.shelterGroup.add(pole, head);
-        if (!this.isSoftwareGl) {
-          const pl = new THREE.PointLight(0xfff3c4, 2.5, 32, 1.5);
-          pl.position.set(lx, 5.3, lz);
-          this.shelterGroup.add(pl);
-          this.shelterFloodLights.push(pl);
-        }
       });
     }
 
@@ -3768,13 +3957,7 @@ export class ApocalypseEngine {
       const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.32, 8), beaconMat);
       beacon.position.set(ax, 3.92, az);
       this.shelterGroup.add(pole, beacon);
-      let light: THREE.PointLight | undefined;
-      if (!this.isSoftwareGl && alarmLvl > 0 && this.shelterAlarmLights.length < 2) {
-        light = new THREE.PointLight(0xef4444, 0, 22, 1.6);
-        light.position.set(ax, 4.1, az);
-        this.shelterGroup.add(light);
-      }
-      this.shelterAlarmLights.push({ beacon, light });
+      this.shelterAlarmLights.push({ beacon });
     });
 
     // 7. WATCHTOWERS (Elevated corner guard platforms where crew snipers station during attacks!)
@@ -3855,15 +4038,15 @@ export class ApocalypseEngine {
   }
 
   private getAdaptiveZombieCap(isNight: boolean): number {
-    const raidBonus = this.shelterPhase === 'under_attack' ? 14 : 0;
-    const escapeBonus = this.packedHordeActive ? 32 : 0;
+    const raidBonus = this.shelterPhase === 'under_attack' ? 12 : 0;
+    const escapeBonus = this.packedHordeActive ? 18 : 0;
     if (this.isSoftwareGl || this.settings.graphics === 'low') {
-      return (isNight ? 44 : 36) + Math.round((raidBonus + escapeBonus) * 0.65);
+      return (isNight ? 26 : 22) + Math.round((raidBonus + escapeBonus) * 0.45);
     }
     if (this.isMobileDevice || this.settings.graphics === 'medium') {
-      return (isNight ? 62 : 52) + Math.round((raidBonus + escapeBonus) * 0.8);
+      return (isNight ? 34 : 30) + Math.round((raidBonus + escapeBonus) * 0.6);
     }
-    return (isNight ? 88 : 74) + raidBonus + escapeBonus;
+    return (isNight ? 48 : 44) + Math.round((raidBonus + escapeBonus) * 0.75);
   }
 
   private emitNoise(x: number, z: number, radius: number) {
@@ -4555,17 +4738,20 @@ export class ApocalypseEngine {
   // --- Per-Frame Simulation & Rendering ---
 
   private updateDayNightAndWeather(dt: number) {
-    if (this.settings.timeOfDayMode && this.settings.timeOfDayMode !== 'dynamic') {
-      if (this.settings.timeOfDayMode === 'morning') this.timeOfDay = 8;
-      else if (this.settings.timeOfDayMode === 'noon') this.timeOfDay = 12;
-      else if (this.settings.timeOfDayMode === 'sunset') this.timeOfDay = 17.5;
-      else if (this.settings.timeOfDayMode === 'night') this.timeOfDay = 22;
+    // Always keep bright, clear daylight — night time is completely removed
+    const modeOverride = this.settings.timeOfDayMode as string | undefined;
+    if (modeOverride && modeOverride !== 'dynamic') {
+      if (modeOverride === 'morning') this.timeOfDay = 8.5;
+      else if (modeOverride === 'sunset') this.timeOfDay = 16.15;
+      else this.timeOfDay = 12.0; // noon or legacy night -> bright midday
     } else {
-      // 1 game hour every ~14 real seconds
-      this.timeOfDay += dt * 0.072;
-      if (this.timeOfDay >= 24) {
-        this.timeOfDay -= 24;
-        this.dayCount++;
+      // Smooth bright daylight cycle: 07:30 -> 16:30, then starts next bright morning
+      this.timeOfDay += dt * 0.045;
+      if (this.timeOfDay < 7.5 || this.timeOfDay >= 16.6) {
+        if (this.timeOfDay >= 16.6) {
+          this.dayCount++;
+        }
+        this.timeOfDay = 7.5;
       }
     }
 
@@ -4576,64 +4762,47 @@ export class ApocalypseEngine {
       this.weatherTimer -= dt;
       if (this.weatherTimer <= 0) {
         const r = Math.random();
-        this.weather = r < 0.45 ? 'clear' : r < 0.72 ? 'fog' : 'rain';
-        this.weatherTimer = 55 + Math.random() * 55;
+        this.weather = r < 0.6 ? 'clear' : r < 0.82 ? 'fog' : 'rain';
+        this.weatherTimer = 65 + Math.random() * 55;
       }
     }
 
-    const t = this.timeOfDay;
-    const isNight = t < 5.5 || t > 19.5;
+    const t = Math.max(7.5, Math.min(16.6, this.timeOfDay));
+    const isNight = false;
 
-    // Sun angle
+    // High daytime sun angle for crisp visibility across the whole city
     const sunAngle = ((t - 6) / 24) * Math.PI * 2;
-    const sunY = Math.sin(sunAngle) * 110;
+    const sunY = Math.max(46, Math.sin(sunAngle) * 115);
     const sunX = Math.cos(sunAngle) * 110;
-    this.sunLight.position.set(this.playerX + sunX, Math.max(18, Math.abs(sunY)), this.playerZ + 40);
+    this.sunLight.position.set(this.playerX + sunX, sunY, this.playerZ + 40);
     this.sunLight.target.position.set(this.playerX, 0, this.playerZ);
 
-    if (t >= 7 && t < 16.2) {
+    if (t >= 15.2) {
+      // Warm bright golden afternoon (never dark)
+      const k = Math.min(1, (t - 15.2) / 1.4);
+      _cSky.copy(SKY_DAY).lerp(SKY_SUNSET, k * 0.42);
+      _cSun.copy(SUN_DAY).lerp(SUN_SUNSET, k * 0.5);
+      this.sunLight.intensity = 1.82;
+      this.hemiLight.intensity = 0.94;
+      this.hemiLight.color.set('#cce0f2');
+      this.hemiLight.groundColor.set('#54593e');
+    } else {
+      // Crisp bright morning / sunny natural midday
       _cSky.copy(SKY_DAY);
       _cSun.copy(SUN_DAY);
-      this.sunLight.intensity = 1.6;
-      this.hemiLight.intensity = 0.8;
-      this.hemiLight.color.set('#a8c5de');
-      this.hemiLight.groundColor.set('#353129');
-    } else if (t >= 16.2 && t < 19.6) {
-      // Rich Golden-Hour Sunset window matching visual reference!
-      const k = (t - 16.2) / 3.4;
-      const goldenPeak = Math.sin(k * Math.PI);
-      _cSky
-        .copy(SKY_DAY)
-        .lerp(SKY_SUNSET, Math.min(1, k * 1.6))
-        .lerp(SKY_NIGHT, Math.max(0, k - 0.62) / 0.38);
-      _cSun.copy(SUN_SUNSET).lerp(SUN_NIGHT, Math.max(0, k - 0.58) / 0.42);
-      this.sunLight.intensity = THREE.MathUtils.lerp(1.6, 0.45, k) + goldenPeak * 0.85;
-      this.hemiLight.intensity = THREE.MathUtils.lerp(0.78, 0.34, k) + goldenPeak * 0.14;
-      this.hemiLight.color.set('#9bb4cf');
-      this.hemiLight.groundColor.set('#4a3020');
-    } else if (t >= 5 && t < 7) {
-      const k = (t - 5) / 2;
-      _cSky.copy(SKY_NIGHT).lerp(SKY_DAWN, k).lerp(SKY_DAY, Math.max(0, k - 0.5) * 2);
-      _cSun.copy(SUN_NIGHT).lerp(SUN_DAY, k);
-      this.sunLight.intensity = THREE.MathUtils.lerp(0.4, 1.6, k);
-      this.hemiLight.intensity = THREE.MathUtils.lerp(0.3, 0.8, k);
-    } else {
-      _cSky.copy(SKY_NIGHT);
-      _cSun.copy(SUN_NIGHT);
-      this.sunLight.intensity = 0.65;
-      this.hemiLight.intensity = 0.62;
-      this.hemiLight.color.set('#4a6894');
-      this.hemiLight.groundColor.set('#242b35');
+      this.sunLight.intensity = 1.92;
+      this.hemiLight.intensity = 0.98;
+      this.hemiLight.color.set('#c2e0f7');
+      this.hemiLight.groundColor.set('#4b5d3f');
     }
 
     if (this.weather === 'rain') {
-      _cSky.multiplyScalar(0.68);
-      // Periodic thunderstorm lightning strikes + rolling thunder audio
+      _cSky.multiplyScalar(0.84);
       if (dt > 0 && this.mode === 'playing') {
         this.lightningTimer -= dt;
         if (this.lightningTimer <= 0) {
           this.lightningFlash = 1.0;
-          this.lightningTimer = 9 + Math.random() * 14;
+          this.lightningTimer = 11 + Math.random() * 14;
           gameAudio.playThunder();
         }
       }
@@ -4644,25 +4813,25 @@ export class ApocalypseEngine {
         ? this.lightningFlash
         : this.lightningFlash * 0.25;
       _cSky.lerp(_cLightning, Math.min(0.85, pulse * 0.8));
-      this.sunLight.intensity += pulse * 3.4;
-      this.hemiLight.intensity += pulse * 1.4;
+      this.sunLight.intensity += pulse * 2.8;
+      this.hemiLight.intensity += pulse * 1.1;
     }
 
-    // Keep panoramic sunset sky dome centered around player & tinted by time of day
+    // Keep panoramic natural daylight sky dome centered around player
     if (this.skyDome) {
       this.skyDome.position.set(this.playerX, 0, this.playerZ);
       const skyMat = this.skyDome.material as THREE.MeshBasicMaterial;
-      if (isNight) {
-        skyMat.color.set('#2a3854');
-      } else if (t >= 16.2 && t < 19.6) {
-        skyMat.color.set('#ffffff');
+      if (this.weather === 'rain') {
+        skyMat.color.set('#b4c8d8');
+      } else if (t >= 15.2) {
+        skyMat.color.set('#fff4e2');
       } else {
-        skyMat.color.set('#b9cad8');
+        skyMat.color.set('#ffffff');
       }
     }
 
-    // Dynamic wet road reflections (always damp-glossy for golden-hour puddle sheen, slicker in rain)
-    const targetRoadRough = this.weather === 'rain' ? 0.24 : 0.62;
+    // Dynamic wet road reflections
+    const targetRoadRough = this.weather === 'rain' ? 0.24 : 0.64;
     const targetRoadMetal = this.weather === 'rain' ? 0.26 : 0.12;
     for (const rMat of this.roadMaterials) {
       if (Math.abs(rMat.roughness - targetRoadRough) > 0.01) {
@@ -4677,18 +4846,16 @@ export class ApocalypseEngine {
     fog.color.copy(_cFog);
     fog.density =
       this.weather === 'fog'
-        ? 0.0165
+        ? 0.0132
         : this.weather === 'rain'
-          ? 0.0115
-          : isNight
-            ? 0.0105
-            : 0.0058;
+          ? 0.0082
+          : 0.0034;
 
     this.sunLight.color.copy(_cSun);
-    this.lampBulbMat.emissiveIntensity = isNight || this.weather === 'rain' ? 2.4 : 0.25;
+    this.lampBulbMat.emissiveIntensity = this.weather === 'rain' ? 1.4 : 0.2;
 
-    // Tactical Player Flashlight (aims smoothly along camera look direction; strongest at night/dusk/storms)
-    const isDim = isNight || t > 17.5 || t < 6.5 || this.weather === 'rain' || this.weather === 'fog';
+    // Tactical Player Flashlight
+    const isDim = isNight || this.weather === 'rain' || this.weather === 'fog';
     const flashActive = this.mode === 'playing' && !this.activeVehicle && this.flashlightEnabled;
     if (flashActive) {
       const originX = this.playerX + Math.cos(this.camYaw) * 0.24;
@@ -5711,14 +5878,14 @@ export class ApocalypseEngine {
       const vehFocusX = this.activeVehicle ? this.activeVehicle.x : this.playerX;
       const vehFocusZ = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
       const camDist = this.activeVehicle
-        ? 8.2
-        : THREE.MathUtils.lerp(3.65, 2.05, this.aimBlend);
+        ? 9.0
+        : THREE.MathUtils.lerp(4.45, 2.25, this.aimBlend);
       const baseHeight = this.activeVehicle
-        ? 3.2
-        : THREE.MathUtils.lerp(1.76, 1.56, this.aimBlend) - this.crouchBlend * 0.42;
+        ? 3.45
+        : THREE.MathUtils.lerp(1.92, 1.62, this.aimBlend) - this.crouchBlend * 0.42;
       const shoulderOffset = this.activeVehicle
         ? 0
-        : THREE.MathUtils.lerp(0.68, 0.86, this.aimBlend);
+        : THREE.MathUtils.lerp(0.62, 0.84, this.aimBlend);
 
       const rightX = Math.cos(this.camYaw) * shoulderOffset;
       const rightZ = -Math.sin(this.camYaw) * shoulderOffset;
@@ -5759,14 +5926,14 @@ export class ApocalypseEngine {
       this.cameraShake = Math.max(0, this.cameraShake - dt * 1.8);
     }
 
-    // Dynamic FOV (speed rush in vehicles, tight ADS zoom, marksman scope zoom)
+    // Wide, spacious gameplay FOV so the player sees much more of the world
     const targetFov = this.activeVehicle
-      ? (this.vehicleCameraMode === 'interior' ? 72 : 64) + Math.abs(this.activeVehicle.speed) * 0.42
+      ? (this.vehicleCameraMode === 'interior' ? 76 : 72) + Math.abs(this.activeVehicle.speed) * 0.42
       : this.isAiming
         ? eq.category === 'marksman' && this.cameraMode === 'first_person'
           ? 24
-          : 42
-        : 58;
+          : 46
+        : 66;
     if (Math.abs(this.camera.fov - targetFov) > 0.1) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 12, dt);
       this.camera.updateProjectionMatrix();
@@ -7313,9 +7480,12 @@ export class ApocalypseEngine {
       this.cameraShake = Math.min(0.68, this.cameraShake + Math.max(0.08, 0.58 * (1 - distToPlayer / 42)));
     }
 
-    const light = new THREE.PointLight(0xff8c2b, 26, 30, 1.5);
-    light.position.set(x, y + 1.2, z);
-    this.scene.add(light);
+    // Reuse pre-allocated explosion light (eliminates Three.js shader recompilation stutter!)
+    if (this.explosionLight) {
+      this.explosionLight.position.set(x, y + 1.2, z);
+      this.explosionLight.intensity = 26;
+    }
+    const light = this.explosionLight;
 
     const flashMesh = new THREE.Mesh(
       this.explosionSphereGeo,
@@ -7442,10 +7612,10 @@ export class ApocalypseEngine {
         const fp = p / 0.22;
         ex.flashMesh.scale.setScalar(1.4 + fp * 4.6);
         (ex.flashMesh.material as THREE.MeshBasicMaterial).opacity = 0.95 * (1 - fp);
-        ex.light.intensity = 26 * (1 - fp);
+        if (ex.light) ex.light.intensity = 26 * (1 - fp);
       } else {
         ex.flashMesh.visible = false;
-        ex.light.intensity = 0;
+        if (ex.light) ex.light.intensity = 0;
       }
 
       if (p < 0.48) {
@@ -7483,7 +7653,8 @@ export class ApocalypseEngine {
       }
 
       if (ex.age >= ex.maxAge) {
-        this.scene.remove(ex.light, ex.flashMesh, ex.fireballMesh, ex.shockwaveMesh);
+        if (ex.light) ex.light.intensity = 0;
+        this.scene.remove(ex.flashMesh, ex.fireballMesh, ex.shockwaveMesh);
         (ex.flashMesh.material as THREE.Material).dispose();
         (ex.fireballMesh.material as THREE.Material).dispose();
         (ex.shockwaveMesh.material as THREE.Material).dispose();
@@ -7795,16 +7966,45 @@ export class ApocalypseEngine {
   }
 
   private tick = () => {
-    if (this.disposed) return;
-    const dt = Math.min(0.08, this.clock.getDelta() || 0.016);
+    if (this.disposed || this.tabHidden) return;
 
-    // Animate Patrolling Helicopter, Blood Moon position & Rising Embers in every mode
+    // Thermal frame-rate governor: caps 120Hz/144Hz displays to cool 60 FPS (or 45 FPS on mobile low)
+    const nowMs = performance.now();
+    const minFrameMs = this.isMobileDevice ? (this.settings.graphics === 'low' ? 21.5 : 16.0) : 15.6;
+    if (!this.isSoftwareGl && this.lastFrameTimeMs > 0) {
+      const elapsedMs = nowMs - this.lastFrameTimeMs;
+      if (elapsedMs < minFrameMs) {
+        this.frameId = requestAnimationFrame(this.tick);
+        return;
+      }
+      // Smooth Dynamic Resolution Scaling (DRS) to prevent frame drops & device overheating
+      this.avgFrameMs = this.avgFrameMs * 0.92 + Math.min(60, elapsedMs) * 0.08;
+      this.drsSampleFrames++;
+      if (this.drsSampleFrames >= 45) {
+        this.drsSampleFrames = 0;
+        let nextScale = this.dynamicPixelScale;
+        if (this.avgFrameMs > 23.5 && nextScale > 0.72) {
+          nextScale = Math.max(0.72, nextScale - 0.08);
+        } else if (this.avgFrameMs < 16.2 && nextScale < 1.0) {
+          nextScale = Math.min(1.0, nextScale + 0.04);
+        }
+        if (Math.abs(nextScale - this.dynamicPixelScale) > 0.005) {
+          this.dynamicPixelScale = nextScale;
+          this.renderer.setPixelRatio(Math.max(0.75, this.baseTargetPixelRatio * this.dynamicPixelScale));
+        }
+      }
+    }
+    this.lastFrameTimeMs = nowMs;
+
+    const dt = Math.min(0.08, this.clock.getDelta() || 0.016);
+    this.grassWindUniform.value += dt;
+
+    // Animate Patrolling Helicopter in every mode
     this.heliAngle += dt * 0.22;
     if (this.helicopter) {
       this.helicopter.mainRotor.rotation.y += dt * 24;
       this.helicopter.tailRotor.rotation.x += dt * 32;
       if (this.mode === 'menu') {
-        // Hover & patrol dramatically in upper-right of the Main Menu icon vista
         const hx = 16 + Math.sin(this.heliAngle * 1.4) * 5.5;
         const hy = 20 + Math.cos(this.heliAngle * 1.1) * 1.4;
         const hz = 4 + Math.cos(this.heliAngle * 0.9) * 3.5;
@@ -7812,7 +8012,6 @@ export class ApocalypseEngine {
         this.helicopter.root.rotation.set(0.08, -2.35 + Math.sin(this.heliAngle) * 0.12, 0.1);
         this.helicopter.searchBeam.rotation.x = -0.62 + Math.sin(this.heliAngle * 2.1) * 0.14;
       } else {
-        // Patrol high across the playable open-world city
         const radius = 82;
         const hx = Math.cos(this.heliAngle) * radius;
         const hz = Math.sin(this.heliAngle) * radius;
@@ -7822,44 +8021,39 @@ export class ApocalypseEngine {
       }
     }
 
-    // Keep Blood Moon anchored dramatically in the sky relative to camera/player
-    if (this.mode === 'menu') {
-      this.bloodMoonGroup.position.set(-22, 46, -98);
-      this.bloodMoonGroup.scale.setScalar(1.22);
-    } else if (this.mode === 'opening_intro') {
-      this.bloodMoonGroup.position.set(-18, 52, -125);
-      this.bloodMoonGroup.scale.setScalar(1.28);
-    } else {
-      this.bloodMoonGroup.position.set(this.playerX - 45, 76, this.playerZ - 165);
-      this.bloodMoonGroup.scale.setScalar(1.0);
-    }
+    // Hide Blood Moon in bright natural daylight world
+    this.bloodMoonGroup.visible = false;
 
-    // Drift glowing embers upward
+    // Show ambient drifting particles only during menu / intro (keep daylight gameplay crisp & save GPU upload)
     if (this.emberPoints) {
-      this.emberPoints.position.set(
-        this.mode === 'menu' ? -58 : this.mode === 'opening_intro' ? -24 : this.playerX,
-        0,
-        this.mode === 'menu' ? 70 : this.mode === 'opening_intro' ? 18 : this.playerZ
-      );
-      const eAttr = this.emberPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < eAttr.count; i++) {
-        let ey = eAttr.getY(i) + dt * (1.8 + (i % 4) * 0.4);
-        if (ey > 34) ey = 0.5;
-        eAttr.setY(i, ey);
+      const showEmbers = this.mode === 'menu' || this.mode === 'opening_intro';
+      this.emberPoints.visible = showEmbers;
+      if (showEmbers) {
+        this.emberPoints.position.set(
+          this.mode === 'menu' ? -58 : -24,
+          0,
+          this.mode === 'menu' ? 70 : 18
+        );
+        const eAttr = this.emberPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+        for (let i = 0; i < eAttr.count; i++) {
+          let ey = eAttr.getY(i) + dt * (1.8 + (i % 4) * 0.4);
+          if (ey > 34) ey = 0.5;
+          eAttr.setY(i, ey);
+        }
+        eAttr.needsUpdate = true;
       }
-      eAttr.needsUpdate = true;
     }
 
     if (this.mode === 'opening_intro') {
-      this.timeOfDay = 21.8; // Dramatic outbreak twilight-night with visible city architecture & beacons
+      this.timeOfDay = 15.6; // Bright warm afternoon outbreak sky
       this.updateDayNightAndWeather(0);
-      _cSky.set('#141923');
+      _cSky.copy(SKY_DAY);
       this.scene.background = _cSky;
-      (this.scene.fog as THREE.FogExp2).color.set('#161b26');
-      (this.scene.fog as THREE.FogExp2).density = 0.0054;
-      this.sunLight.color.set('#9bb4d8');
-      this.sunLight.intensity = 1.05;
-      this.hemiLight.intensity = 0.72;
+      (this.scene.fog as THREE.FogExp2).color.copy(SKY_DAY);
+      (this.scene.fog as THREE.FogExp2).density = 0.0045;
+      this.sunLight.color.copy(SUN_DAY);
+      this.sunLight.intensity = 1.7;
+      this.hemiLight.intensity = 0.92;
 
       if (this.openingIntroDirector) {
         const snap = this.openingIntroDirector.update(
@@ -7877,15 +8071,15 @@ export class ApocalypseEngine {
     } else if (this.mode === 'menu') {
       this.menuOrbitAngle += dt * 0.35;
       const t = this.menuOrbitAngle;
-      this.timeOfDay = 22.85; // Atmospheric nocturnal night-time shelter lighting
+      this.timeOfDay = 12.0; // Clear bright daylight Outpost Haven
       this.updateDayNightAndWeather(0);
-      _cSky.set('#0c121b');
+      _cSky.copy(SKY_DAY);
       this.scene.background = _cSky;
-      (this.scene.fog as THREE.FogExp2).color.set('#101722');
-      (this.scene.fog as THREE.FogExp2).density = 0.0068;
-      this.sunLight.color.set('#7fa3d4');
-      this.sunLight.intensity = 0.85;
-      this.hemiLight.intensity = 0.52;
+      (this.scene.fog as THREE.FogExp2).color.copy(SKY_DAY);
+      (this.scene.fog as THREE.FogExp2).density = 0.0046;
+      this.sunLight.color.copy(SUN_DAY);
+      this.sunLight.intensity = 1.8;
+      this.hemiLight.intensity = 0.94;
 
       // Flickering oil-barrel firelight & drifting smoke at Outpost Haven entrance
       if (this.menuFireLight) {
@@ -7963,12 +8157,7 @@ export class ApocalypseEngine {
         this.camera.updateProjectionMatrix();
       }
     } else if (this.mode === 'character_select') {
-      // Tailor lighting atmosphere slightly per character scene
-      const isNightScene =
-        this.selectedCharId === 'shiesty' ||
-        this.selectedCharId === 'vincent' ||
-        this.selectedCharId === 'abigail';
-      this.timeOfDay = isNightScene ? 20.1 : 17.45;
+      this.timeOfDay = 12.0;
       this.updateDayNightAndWeather(0);
       this.showcaseIdleTime += dt;
 
@@ -8082,22 +8271,43 @@ export class ApocalypseEngine {
 
   private applyGraphicsQuality(q: GameSettings['graphics']) {
     if (this.isSoftwareGl) {
+      this.baseTargetPixelRatio = 1;
+      this.dynamicPixelScale = 1.0;
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
       return;
     }
-    const mobileCap = this.isMobileDevice ? (q === 'high' ? 1.25 : 1.0) : 2;
-    if (q === 'low' || this.isMobileDevice) {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobileDevice ? 1.0 : 1.25));
-      this.renderer.shadowMap.enabled = !this.isMobileDevice && q !== 'low';
-    } else if (q === 'medium') {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-      this.renderer.shadowMap.enabled = true;
+    const dpr = window.devicePixelRatio || 1;
+    if (q === 'low') {
+      this.baseTargetPixelRatio = Math.min(dpr, 1.0);
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+    } else if (q === 'medium' || this.isMobileDevice) {
+      this.baseTargetPixelRatio = Math.min(dpr, this.isMobileDevice ? (q === 'high' ? 1.2 : 1.0) : 1.3);
+      const enableShadows = !this.isMobileDevice;
+      this.renderer.shadowMap.enabled = enableShadows;
+      this.sunLight.castShadow = enableShadows;
     } else {
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, mobileCap));
+      this.baseTargetPixelRatio = Math.min(dpr, 1.6);
       this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
     }
+    this.dynamicPixelScale = 1.0;
+    this.renderer.setPixelRatio(this.baseTargetPixelRatio);
   }
+
+  private onVisibilityChange = () => {
+    this.tabHidden = document.hidden;
+    if (this.tabHidden) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+    } else if (!this.disposed) {
+      this.clock.getDelta();
+      this.lastFrameTimeMs = performance.now();
+      this.tick();
+    }
+  };
 
   public releasePointerLock() {
     if (document.pointerLockElement === this.renderer.domElement) {
@@ -8586,6 +8796,7 @@ export class ApocalypseEngine {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
     const dom = this.renderer.domElement;
     dom.addEventListener('webglcontextlost', this.onWebGLContextLost);
     dom.addEventListener('webglcontextrestored', this.onWebGLContextRestored);
@@ -8615,6 +8826,7 @@ export class ApocalypseEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     const dom = this.renderer.domElement;
     dom.removeEventListener('webglcontextlost', this.onWebGLContextLost);
     dom.removeEventListener('webglcontextrestored', this.onWebGLContextRestored);
