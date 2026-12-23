@@ -735,8 +735,11 @@ export default function App() {
         }
         return ok;
       },
+      onCameraModeChanged: (mode) => {
+        setSettings((s) => (s.cameraMode === mode ? s : { ...s, cameraMode: mode }));
+      },
       onVehicleCameraChanged: (mode) => {
-        setSettings((s) => ({ ...s, vehicleCameraMode: mode }));
+        setSettings((s) => (s.vehicleCameraMode === mode ? s : { ...s, vehicleCameraMode: mode }));
       },
       onShelterAttackResolved: (summary) => {
         engine.releasePointerLock();

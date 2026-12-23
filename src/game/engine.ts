@@ -358,6 +358,7 @@ export interface EngineCallbacks {
   onToggleWeaponWheel?: () => void;
   onCycleWeapon?: () => void;
   onUseGrenade?: () => boolean;
+  onCameraModeChanged?: (mode: CameraMode) => void;
   onVehicleCameraChanged?: (mode: VehicleCameraMode) => void;
   onShelterAttackResolved?: (summary: ShelterAttackSummary) => void;
   onOpeningIntroUpdate?: (snapshot: OpeningIntroSnapshot) => void;
@@ -572,7 +573,9 @@ export class ApocalypseEngine {
   private playerInfected = false;
   private playerInfectionTimer = 0;
   private playerTurned = false;
+  private preTurnCameraMode: CameraMode | null = null;
   private soloTurnedRespawnTimer = 0;
+  private respawnInvulnTimer = 0;
   private biteBloodAlpha = 0;
   private turnedGrowlTimer = 0;
   private kills = 0;
@@ -3626,14 +3629,7 @@ export class ApocalypseEngine {
     this.crew.forEach((c) => {
       c.rig.root.visible = showGameplayActors;
     });
-    if (this.playerRig) {
-      this.playerRig.root.visible =
-        showGameplayActors &&
-        !this.customPlayerGlb &&
-        (this.activeVehicle
-          ? this.vehicleCameraMode === 'exterior'
-          : this.cameraMode === 'third_person');
-    }
+    this.syncActorVisibility();
 
     if (inIntro) {
       if (!this.openingIntroDirector) {
@@ -3675,8 +3671,10 @@ export class ApocalypseEngine {
       this.showcaseCamPos.set(-51.6, 2.35, 70.4);
       this.showcaseCamLook.set(-55.0, 1.25, 65.0);
     }
-    this.fpRigRoot.visible =
-      mode === 'playing' && this.cameraMode === 'first_person' && !this.activeVehicle;
+    this.syncActorVisibility();
+    if (mode === 'playing') {
+      this.snapGameplayCamera();
+    }
   }
 
   private ensureCinematicSetBuilt(characterId: string) {
@@ -3863,9 +3861,9 @@ export class ApocalypseEngine {
     const outfit = def.outfitPresets[custom.outfitIndex % def.outfitPresets.length] || def.outfitPresets[0];
 
     this.fpViewmodel = createFirstPersonViewmodel(eq.category, cos, lvl, def.skinColor, outfit.torso);
+    this.fpViewmodel.container.visible = true;
     this.fpRigRoot.add(this.fpViewmodel.container);
-    this.fpRigRoot.visible =
-      this.mode === 'playing' && this.cameraMode === 'first_person' && !this.activeVehicle;
+    this.syncActorVisibility();
   }
 
   public setObjectiveLandmark(landmarkId: string) {
@@ -3893,11 +3891,16 @@ export class ApocalypseEngine {
   }
 
   public setSettings(next: GameSettings) {
+    const camChanged = this.cameraMode !== next.cameraMode;
+    const vehCamChanged = this.vehicleCameraMode !== (next.vehicleCameraMode || 'exterior');
     this.settings = { ...next };
     this.cameraMode = next.cameraMode;
     this.vehicleCameraMode = next.vehicleCameraMode || 'exterior';
     this.applyGraphicsQuality(next.graphics);
     this.syncVehicleInteriorVisibility();
+    if ((camChanged || vehCamChanged) && this.mode === 'playing') {
+      this.snapGameplayCamera();
+    }
     gameAudio.setVolumes(next.sfxVolume, next.musicVolume, next.dialogueVolume);
   }
 
@@ -3906,19 +3909,184 @@ export class ApocalypseEngine {
       this.toggleVehicleCamera();
       return this.cameraMode;
     }
-    this.cameraMode = this.cameraMode === 'third_person' ? 'first_person' : 'third_person';
-    if (this.playerRig) {
-      this.playerRig.root.visible = !this.customPlayerGlb && this.cameraMode === 'third_person';
+    if (this.playerTurned) {
+      this.cameraMode = 'third_person';
+      this.syncActorVisibility();
+      this.callbacks.onCameraModeChanged?.(this.cameraMode);
+      return this.cameraMode;
     }
-    this.fpRigRoot.visible = this.mode === 'playing' && this.cameraMode === 'first_person';
+    this.cameraMode = this.cameraMode === 'third_person' ? 'first_person' : 'third_person';
+    this.settings = { ...this.settings, cameraMode: this.cameraMode };
+    this.syncActorVisibility();
+    if (this.mode === 'playing') {
+      this.snapGameplayCamera();
+    }
+    this.callbacks.onCameraModeChanged?.(this.cameraMode);
     return this.cameraMode;
   }
 
   public toggleVehicleCamera(): VehicleCameraMode {
     this.vehicleCameraMode = this.vehicleCameraMode === 'exterior' ? 'interior' : 'exterior';
+    this.settings = { ...this.settings, vehicleCameraMode: this.vehicleCameraMode };
     this.syncVehicleInteriorVisibility();
+    if (this.mode === 'playing') {
+      if (this.activeVehicle && this.vehicleCameraMode === 'interior') {
+        this.camYaw = this.activeVehicle.rotY + Math.PI;
+        this.camPitch = 0.04;
+      }
+      this.snapGameplayCamera();
+    }
     this.callbacks.onVehicleCameraChanged?.(this.vehicleCameraMode);
     return this.vehicleCameraMode;
+  }
+
+  private syncActorVisibility() {
+    const isPlaying = this.mode === 'playing';
+    const showThirdPersonBody =
+      isPlaying &&
+      (this.activeVehicle
+        ? this.vehicleCameraMode === 'exterior'
+        : this.cameraMode === 'third_person' || this.playerTurned);
+
+    if (this.playerRig) {
+      this.playerRig.root.visible =
+        showThirdPersonBody && (this.playerTurned || !this.customPlayerGlb);
+    }
+    if (this.customPlayerGlb) {
+      this.customPlayerGlb.root.visible = showThirdPersonBody && !this.playerTurned;
+    }
+    const eq = EQUIPMENT_BY_ID.get(this.equippedWeaponId) || EQUIPMENT[0];
+    const scopedMarksman =
+      this.cameraMode === 'first_person' && eq.category === 'marksman' && this.aimBlend > 0.72;
+    if (this.fpViewmodel) {
+      this.fpViewmodel.container.visible = true;
+    }
+    this.fpRigRoot.visible =
+      isPlaying &&
+      this.cameraMode === 'first_person' &&
+      !this.activeVehicle &&
+      !this.playerTurned &&
+      !scopedMarksman;
+  }
+
+  private computeVehicleInteriorCamera(
+    v: VehicleEntity,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3
+  ) {
+    const seatIdx = Math.max(0, this.localSeatIndex);
+    const seatSpec = v.rig.seatSpecs[seatIdx] || v.rig.seatSpecs[0];
+    const localEyeX = this.localSeatIndex > 0 ? seatSpec.hipPos.x : v.rig.interiorCamAnchor.x;
+    const localEyeZ =
+      this.localSeatIndex > 0
+        ? seatSpec.hipPos.z + (seatSpec.role === 'bed_gunner' ? 0 : 0.08)
+        : v.rig.interiorCamAnchor.z;
+    const seatedScale = computeSeatedScaleForSeat(
+      this.playerRig?.baseHeightScale ?? 1.0,
+      seatSpec
+    );
+    const localEyeY =
+      this.localSeatIndex > 0
+        ? seatSpec.role === 'bed_gunner'
+          ? seatSpec.floorY + 1.48
+          : seatSpec.hipPos.y + 0.82 * seatedScale
+        : v.rig.interiorCamAnchor.y;
+
+    // Transform through chassisGroup so camera stays locked to suspension pitch/roll & dashboard!
+    v.rig.root.updateMatrixWorld(true);
+    outPos.set(localEyeX, localEyeY, localEyeZ);
+    v.rig.chassisGroup.localToWorld(outPos);
+
+    if (this.localSeatIndex > 0) {
+      outLook.set(
+        outPos.x - Math.sin(this.camYaw) * Math.cos(this.camPitch) * 18,
+        outPos.y - Math.sin(this.camPitch) * 18,
+        outPos.z - Math.cos(this.camYaw) * Math.cos(this.camPitch) * 18
+      );
+    } else {
+      // Allow smooth cockpit head-turn look offset around vehicle forward heading
+      const baseYaw = v.rotY + Math.PI;
+      const yawOffset = THREE.MathUtils.clamp(
+        Math.atan2(Math.sin(this.camYaw - baseYaw), Math.cos(this.camYaw - baseYaw)),
+        -1.22,
+        1.22
+      );
+      const lookYaw = v.rotY - yawOffset;
+      const lookPitch = THREE.MathUtils.clamp(this.camPitch, -0.34, 0.36);
+      outLook.set(
+        outPos.x + Math.sin(lookYaw) * Math.cos(lookPitch) * 24,
+        outPos.y - Math.sin(lookPitch) * 24 - 0.08,
+        outPos.z + Math.cos(lookYaw) * Math.cos(lookPitch) * 24
+      );
+    }
+  }
+
+  private snapGameplayCamera() {
+    if (this.activeVehicle && this.vehicleCameraMode === 'interior') {
+      this.computeVehicleInteriorCamera(this.activeVehicle, _v1, _v2);
+      this.camPos.copy(_v1);
+      this.camLook.copy(_v2);
+      this.camera.position.copy(_v1);
+      this.camera.lookAt(_v2);
+    } else if (this.cameraMode === 'first_person' && !this.activeVehicle && !this.playerTurned) {
+      const eyeH = THREE.MathUtils.lerp(1.66, 1.12, this.crouchBlend);
+      _v1.set(this.playerX, this.playerY + eyeH, this.playerZ);
+      _v2.set(
+        this.playerX - Math.sin(this.camYaw) * Math.cos(this.camPitch) * 14,
+        this.playerY + eyeH - Math.sin(this.camPitch) * 14,
+        this.playerZ - Math.cos(this.camYaw) * Math.cos(this.camPitch) * 14
+      );
+      this.camPos.copy(_v1);
+      this.camLook.copy(_v2);
+      this.camera.position.copy(_v1);
+      this.camera.lookAt(_v2);
+    } else {
+      const vehFocusX = this.activeVehicle ? this.activeVehicle.x : this.playerX;
+      const vehFocusZ = this.activeVehicle ? this.activeVehicle.z : this.playerZ;
+      const camDist = this.activeVehicle ? 9.0 : THREE.MathUtils.lerp(4.45, 2.25, this.aimBlend);
+      const baseHeight = this.activeVehicle
+        ? 3.45
+        : THREE.MathUtils.lerp(1.92, 1.62, this.aimBlend) - this.crouchBlend * 0.42;
+      const shoulderOffset = this.activeVehicle ? 0 : THREE.MathUtils.lerp(0.62, 0.84, this.aimBlend);
+      const rightX = Math.cos(this.camYaw) * shoulderOffset;
+      const rightZ = -Math.sin(this.camYaw) * shoulderOffset;
+      _v1.set(
+        vehFocusX + Math.sin(this.camYaw) * Math.cos(this.camPitch) * camDist + rightX,
+        Math.max(0.72, this.playerY + baseHeight + Math.sin(this.camPitch) * camDist * 0.68),
+        vehFocusZ + Math.cos(this.camYaw) * Math.cos(this.camPitch) * camDist + rightZ
+      );
+      const lookTargetY = this.activeVehicle
+        ? 1.45 - Math.sin(this.camPitch) * 2.5
+        : 1.52 - this.crouchBlend * 0.42 - Math.sin(this.camPitch) * 3.4;
+      _v2.set(
+        vehFocusX - Math.sin(this.camYaw) * 12 + rightX * 0.72,
+        this.playerY + lookTargetY,
+        vehFocusZ - Math.cos(this.camYaw) * 12 + rightZ * 0.72
+      );
+      const originX = vehFocusX;
+      const originY = this.playerY + (this.activeVehicle ? 1.85 : 1.55);
+      const originZ = vehFocusZ;
+      for (let s = 1; s <= 6; s++) {
+        const frac = s / 6;
+        const tx = originX + (_v1.x - originX) * frac;
+        const ty = originY + (_v1.y - originY) * frac;
+        const tz = originZ + (_v1.z - originZ) * frac;
+        if (this.isPointBlockedBySolidWall(tx, ty, tz)) {
+          const safeFrac = Math.max(0.2, (s - 1.1) / 6);
+          _v1.set(
+            originX + (_v1.x - originX) * safeFrac,
+            originY + (_v1.y - originY) * safeFrac,
+            originZ + (_v1.z - originZ) * safeFrac
+          );
+          break;
+        }
+      }
+      this.camPos.copy(_v1);
+      this.camLook.copy(_v2);
+      this.camera.position.copy(_v1);
+      this.camera.lookAt(_v2);
+    }
+    this.camera.updateMatrixWorld(true);
   }
 
   private syncVehicleInteriorVisibility() {
@@ -3928,14 +4096,7 @@ export class ApocalypseEngine {
       v.rig.dashboardGroup.visible = true;
       v.rig.windshieldMesh.visible = !inInterior;
     }
-    if (this.playerRig) {
-      this.playerRig.root.visible =
-        this.mode === 'playing' &&
-        !this.customPlayerGlb &&
-        (this.activeVehicle
-          ? this.vehicleCameraMode === 'exterior'
-          : this.cameraMode === 'third_person');
-    }
+    this.syncActorVisibility();
   }
 
   private seatCharacterInVehicle(
@@ -4393,24 +4554,74 @@ export class ApocalypseEngine {
     }
   }
 
-  /** Called when multiplayer teammates find & eliminate this player's turned zombie body (or solo auto-respawn) */
-  public respawnFromTurned(killerName?: string) {
-    const wasTurned = this.playerTurned;
+  /** Cleanly respawns the local player at Outpost Haven Base with zero visibility/pose/camera glitches */
+  private respawnPlayerAtBase(rebuildRig: boolean) {
+    // CRITICAL: Dismount FIRST so dismountVehicleLocal does not overwrite our respawn coordinates!
+    if (this.activeVehicle) {
+      this.dismountVehicleLocal(true);
+    }
     this.playerTurned = false;
     this.playerInfected = false;
     this.playerInfectionTimer = 0;
     this.soloTurnedRespawnTimer = 0;
     this.biteBloodAlpha = 0;
+    this.cameraShake = 0;
     this.playerHp = this.playerMaxHp;
+    this.playerStamina = this.playerMaxStamina;
     this.playerX = -60;
     this.playerY = 0;
     this.playerZ = 62.5;
     this.playerVelY = 0;
     this.playerFallPeakY = 0;
-    if (this.activeVehicle) {
-      this.dismountVehicleLocal(true);
+    this.playerRotY = 0;
+    this.camYaw = Math.PI;
+    this.camPitch = 0.14;
+    this.isCrouching = false;
+    this.crouchBlend = 0;
+    this.isAiming = false;
+    this.aimBlend = 0;
+    this.mouseDown = false;
+    this.semiAutoFired = false;
+    this.reloading = false;
+    this.reloadTimer = 0;
+    this.dodgeTimer = 0;
+    this.meleeSwingTimer = 0;
+    this.grenadeThrowAnimTimer = 0;
+    this.aimHoldTimer = 0;
+    this.ammo = this.maxAmmo;
+    this.respawnInvulnTimer = 2.0;
+
+    if (this.preTurnCameraMode) {
+      const restored = this.preTurnCameraMode;
+      this.preTurnCameraMode = null;
+      this.cameraMode = restored;
+      this.settings = { ...this.settings, cameraMode: restored };
+      this.callbacks.onCameraModeChanged?.(restored);
     }
-    this.rebuildPlayerModel();
+
+    if (rebuildRig || !this.playerRig) {
+      this.rebuildPlayerModel();
+    } else {
+      this.unseatCharacterToScene(this.playerRig);
+      this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.playerRig.root.rotation.set(0, this.playerRotY, 0);
+      if (this.playerRig.statusHalo) {
+        (this.playerRig.statusHalo.material as THREE.MeshBasicMaterial).opacity = 0;
+      }
+      this.playerRig.root.updateMatrixWorld(true);
+    }
+    if (this.customPlayerGlb) {
+      this.customPlayerGlb.root.position.set(this.playerX, this.playerY, this.playerZ);
+      this.customPlayerGlb.root.rotation.set(0, this.playerRotY, 0);
+    }
+    this.syncVehicleInteriorVisibility();
+    this.snapGameplayCamera();
+  }
+
+  /** Called when multiplayer teammates find & eliminate this player's turned zombie body (or solo auto-respawn) */
+  public respawnFromTurned(killerName?: string) {
+    const wasTurned = this.playerTurned;
+    this.respawnPlayerAtBase(true);
     if (wasTurned) {
       this.callbacks.onDialogue(
         'swisha',
@@ -4457,13 +4668,14 @@ export class ApocalypseEngine {
     zRig.root.visible = true;
     this.scene.add(zRig.root);
     this.playerRig = zRig;
-    if (this.customPlayerGlb) {
-      this.customPlayerGlb.root.visible = false;
-    }
-    if (this.fpViewmodel) {
-      this.fpViewmodel.container.visible = false;
+    if (this.preTurnCameraMode === null) {
+      this.preTurnCameraMode = this.cameraMode;
     }
     this.cameraMode = 'third_person';
+    this.settings = { ...this.settings, cameraMode: 'third_person' };
+    this.syncActorVisibility();
+    this.snapGameplayCamera();
+    this.callbacks.onCameraModeChanged?.('third_person');
 
     if (this.inMultiplayerRoom) {
       this.soloTurnedRespawnTimer = 0;
@@ -4589,8 +4801,12 @@ export class ApocalypseEngine {
     this.playerInfected = false;
     this.playerInfectionTimer = 0;
     this.playerTurned = false;
+    this.preTurnCameraMode = null;
     this.soloTurnedRespawnTimer = 0;
+    this.respawnInvulnTimer = 0;
     this.biteBloodAlpha = 0;
+    this.camYaw = Math.PI;
+    this.camPitch = 0.14;
     this.hunger = 100;
     this.thirst = 100;
     this.kills = 0;
@@ -4752,7 +4968,12 @@ export class ApocalypseEngine {
       }
     }
 
+    if (this.vehicleCameraMode === 'interior') {
+      this.camYaw = veh.rotY + Math.PI;
+      this.camPitch = 0.04;
+    }
     this.syncVehicleInteriorVisibility();
+    this.snapGameplayCamera();
     gameAudio.playDoorOpen();
     if (seatIndex === 0) {
       gameAudio.playVehicleIgnition();
@@ -4816,9 +5037,9 @@ export class ApocalypseEngine {
       this.playerRig.root.rotation.set(0, this.playerRotY, 0);
     }
     this.syncVehicleInteriorVisibility();
+    this.snapGameplayCamera();
     gameAudio.updateVehicleEngine(false, 0);
     gameAudio.playDoorClose();
-    this.fpRigRoot.visible = this.cameraMode === 'first_person';
 
     if (notifyRemote && this.inMultiplayerRoom) {
       this.callbacks.onVehicleExitRequest?.(v.id);
@@ -5154,9 +5375,7 @@ export class ApocalypseEngine {
     this.customPlayerGlb = loaded;
     this.customPlayerGlb.root.position.set(this.playerX, this.playerY, this.playerZ);
     this.scene.add(this.customPlayerGlb.root);
-    if (this.playerRig) {
-      this.playerRig.root.visible = false;
-    }
+    this.syncActorVisibility();
   }
 
   public syncRemotePlayers(remotes: RemotePlayerState[]) {
@@ -5246,8 +5465,7 @@ export class ApocalypseEngine {
       );
     } else {
       this.playerRig.root.position.set(this.playerX, this.playerY, this.playerZ);
-      this.playerRig.root.visible =
-        !this.customPlayerGlb && this.cameraMode === 'third_person';
+      this.playerRig.root.rotation.set(0, this.playerRotY, 0);
       this.scene.add(this.playerRig.root);
     }
     this.rebuildFirstPersonViewmodel();
@@ -7184,6 +7402,7 @@ export class ApocalypseEngine {
         this.mode === 'playing' &&
         this.cameraMode === 'first_person' &&
         !this.activeVehicle &&
+        !this.playerTurned &&
         !scopedMarksman;
 
       const t = performance.now() * 0.001;
@@ -7321,6 +7540,9 @@ export class ApocalypseEngine {
     // Fade screen-edge bite blood splatter smoothly
     if (this.biteBloodAlpha > 0) {
       this.biteBloodAlpha = Math.max(0, this.biteBloodAlpha - dt * (this.playerTurned ? 0.25 : 0.58));
+    }
+    if (this.respawnInvulnTimer > 0) {
+      this.respawnInvulnTimer = Math.max(0, this.respawnInvulnTimer - dt);
     }
 
     // Player Infection countdown -> Turns player into a Zombie if uncured!
@@ -7785,7 +8007,11 @@ export class ApocalypseEngine {
       const nowSec = performance.now() * 0.001;
 
       if (this.customPlayerGlb) {
-        this.customPlayerGlb.root.visible = this.cameraMode === 'third_person' && !this.activeVehicle;
+        this.customPlayerGlb.root.visible =
+          this.mode === 'playing' &&
+          this.cameraMode === 'third_person' &&
+          !this.activeVehicle &&
+          !this.playerTurned;
         this.customPlayerGlb.root.position.set(this.playerX, this.playerY, this.playerZ);
         this.customPlayerGlb.root.rotation.y = this.isAiming ? this.camYaw + Math.PI : this.playerRotY;
         this.customPlayerGlb.play(
@@ -8187,44 +8413,9 @@ export class ApocalypseEngine {
       this.camera.position.lerp(_v1, Math.min(1, dt * 5.2));
       this.camera.lookAt(_v2);
     } else if (this.activeVehicle && this.vehicleCameraMode === 'interior') {
-      const v = this.activeVehicle;
-      const seatIdx = Math.max(0, this.localSeatIndex);
-      const seatSpec = v.rig.seatSpecs[seatIdx] || v.rig.seatSpecs[0];
-      const sinR = Math.sin(v.rotY);
-      const cosR = Math.cos(v.rotY);
-      const localEyeX = this.localSeatIndex > 0 ? seatSpec.hipPos.x : v.rig.interiorCamAnchor.x;
-      const localEyeZ =
-        this.localSeatIndex > 0
-          ? seatSpec.hipPos.z + (seatSpec.role === 'bed_gunner' ? 0 : 0.08)
-          : v.rig.interiorCamAnchor.z;
-      const seatedScale = computeSeatedScaleForSeat(
-        this.playerRig?.baseHeightScale ?? 1.0,
-        seatSpec
-      );
-      const anchorY =
-        this.localSeatIndex > 0
-          ? seatSpec.role === 'bed_gunner'
-            ? seatSpec.floorY + 1.48
-            : seatSpec.hipPos.y + 0.81 * seatedScale
-          : v.rig.interiorCamAnchor.y;
-      // Transform local driver/passenger eye anchor (x, y, z) into world space
-      const worldX = v.x + localEyeX * cosR + localEyeZ * sinR;
-      const worldY = anchorY;
-      const worldZ = v.z - localEyeX * sinR + localEyeZ * cosR;
-
-      if (this.localSeatIndex > 0) {
-        const lookFwdX = worldX - Math.sin(this.camYaw) * Math.cos(this.camPitch) * 18;
-        const lookFwdY = worldY - Math.sin(this.camPitch) * 18;
-        const lookFwdZ = worldZ - Math.cos(this.camYaw) * Math.cos(this.camPitch) * 18;
-        this.camera.position.set(worldX, worldY, worldZ);
-        this.camera.lookAt(lookFwdX, lookFwdY, lookFwdZ);
-      } else {
-        const lookFwdX = worldX + Math.sin(v.rotY) * 24;
-        const lookFwdY = worldY - 0.14;
-        const lookFwdZ = worldZ + Math.cos(v.rotY) * 24;
-        this.camera.position.set(worldX, worldY, worldZ);
-        this.camera.lookAt(lookFwdX, lookFwdY, lookFwdZ);
-      }
+      this.computeVehicleInteriorCamera(this.activeVehicle, _v1, _v2);
+      this.camera.position.copy(_v1);
+      this.camera.lookAt(_v2);
     } else if (this.cameraMode === 'first_person' && !this.activeVehicle) {
       const eyeH = THREE.MathUtils.lerp(1.66, 1.12, this.crouchBlend);
       _v1.set(this.playerX, this.playerY + eyeH, this.playerZ);
@@ -8326,18 +8517,7 @@ export class ApocalypseEngine {
     if (this.playerHp <= 0 && !this.playerTurned) {
       const reason = this.lastDownReason;
       this.lastDownReason = 'combat';
-      this.playerHp = this.playerMaxHp;
-      this.playerInfected = false;
-      this.playerInfectionTimer = 0;
-      this.playerX = -60;
-      this.playerY = 0;
-      this.playerZ = 62.5;
-      this.playerVelY = 0;
-      this.playerFallPeakY = 0;
-      if (this.activeVehicle) {
-        this.dismountVehicleLocal(true);
-      }
-      if (this.playerRig) this.playerRig.root.visible = !this.customPlayerGlb && this.cameraMode === 'third_person';
+      this.respawnPlayerAtBase(false);
       gameAudio.playDefeatMusic();
       this.callbacks.onPlayerDowned(reason);
     }
@@ -9555,7 +9735,7 @@ export class ApocalypseEngine {
   }
 
   private zombieAttackPlayer(z: ZombieEntity) {
-    if (this.playerTurned) return;
+    if (this.playerTurned || this.respawnInvulnTimer > 0) return;
     if (!this.activeVehicle && this.dodgeTimer > 0) return;
     z.attackCooldown = z.archetype === 'fast' ? 0.85 : 1.25;
     if (z.archetype === 'boss' || z.archetype === 'strong') {

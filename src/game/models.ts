@@ -3615,7 +3615,7 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
 
   const driverSpec = seatSpecs[0];
   const driverX = driverSpec.hipPos.x;
-  const dashY = s.windshieldY - 0.22;
+  const dashY = type === 'emergency' ? s.windshieldY - 0.30 : s.windshieldY - 0.22;
   const dashZ = s.windshieldZ + 0.02;
 
   const dashBody = new THREE.Mesh(new THREE.BoxGeometry(cabinW * 0.9, 0.24, 0.54), dashMat);
@@ -3683,8 +3683,11 @@ export function createVehicleModel(type: VehicleType, _isSoftwareGl: boolean): V
 
   const interiorCamAnchor = new THREE.Vector3(
     driverSpec.hipPos.x,
-    driverSpec.hipPos.y + 0.81 * driverSpec.seatScale,
-    driverSpec.hipPos.z + 0.08
+    Math.min(
+      driverSpec.ceilingY - 0.14,
+      driverSpec.hipPos.y + (type === 'emergency' ? 0.87 : 0.82) * driverSpec.seatScale
+    ),
+    driverSpec.hipPos.z + (type === 'emergency' ? 0.14 : 0.08)
   );
 
   const driverSeat = driverSpec.hipPos.clone();

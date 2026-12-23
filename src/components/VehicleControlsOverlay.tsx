@@ -526,7 +526,7 @@ export const VehicleControlsOverlay: React.FC<VehicleControlsOverlayProps> = ({
               title="Toggle Camera (V)"
             >
               <Camera className="w-3 h-3 text-sky-400" />
-              <span className="hidden sm:inline">{vehicle.cameraMode === 'interior' ? 'In' : 'Out'}</span>
+              <span className="font-bold">{vehicle.cameraMode === 'interior' ? '1P' : '3P'}</span>
             </button>
             <button
               type="button"
